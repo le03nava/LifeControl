@@ -85,6 +85,23 @@ describe('SalesOrderItemTable', () => {
       expect(el.textContent).toContain('Laptop Pro 16GB');
       expect(el.textContent).toContain('2');
     });
+
+    it('should render the article name the server states in the Variant cell', () => {
+      const { fixture } = createFixture({
+        items: [
+          createItem({ productVariantName: 'Remera Básica · Azul M' }),
+          createItem({ id: 'item-2', productVariantName: 'Cuaderno A4' }),
+        ],
+      });
+
+      // The label is the server's, composed from the line's own snapshot (issue #1059): a `MULTI` article
+      // answers the short name plus the variant, a `SIMPLE` one answers the short name alone. The table
+      // renders what arrives, verbatim, and this assertion is what the empty gap used to hide.
+      expect(cellText(fixture, 'Variant')).toBe('Remera Básica · Azul M');
+
+      const secondRow = fixture.nativeElement.querySelectorAll('tbody tr')[1];
+      expect(secondRow.querySelectorAll('td')[0].textContent?.trim()).toBe('Cuaderno A4');
+    });
   });
 
   describe('items computation', () => {
