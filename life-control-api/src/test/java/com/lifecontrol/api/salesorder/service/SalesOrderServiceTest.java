@@ -36,7 +36,9 @@ import com.lifecontrol.api.inventory.ledger.StockLedgerEngine.SaleChange;
 import com.lifecontrol.api.paymentmethod.exception.PaymentMethodNotFoundException;
 import com.lifecontrol.api.paymentmethod.model.PaymentMethod;
 import com.lifecontrol.api.paymentmethod.repository.PaymentMethodRepository;
+import com.lifecontrol.api.product.dto.LineArticleView;
 import com.lifecontrol.api.product.exception.ProductVariantNotFoundException;
+import com.lifecontrol.api.product.model.Product;
 import com.lifecontrol.api.product.repository.ProductVariantRepository;
 import com.lifecontrol.api.salesorder.dto.ChargeSalesOrderRequest;
 import com.lifecontrol.api.salesorder.dto.SalePaymentRequest;
@@ -246,12 +248,14 @@ class SalesOrderServiceTest {
                 .when(salesOrderRepository.findByIdForUpdate(any()))
                 .thenAnswer(invocation -> salesOrderRepository.findById(invocation.getArgument(0)));
 
-        // The line's tax snapshot reads the code off the sold variant's product, and `NA` is the column's own
-        // default since V89 — so every fixture whose product states nothing keeps the zero the schema gives it and
-        // no case here depends on a rate table. A case that wants a taxed code states its own answer and wins.
+        // The line's snapshot reads the article — the code its product declares, the two names, the short name
+        // and the mode — off the sold variant's product in ONE statement, and `NA` is the column's own default
+        // since V89: every fixture whose product states no code keeps the zero the schema gives it and no case
+        // here depends on a rate table. A case that wants a taxed code, or an article with a short name or a
+        // family's mode, states its own answer and wins.
         lenient()
-                .when(productVariantRepository.findProductTaxCodeByVariantId(any()))
-                .thenReturn(Optional.of("NA"));
+                .when(productVariantRepository.findLineArticleByVariantId(any()))
+                .thenReturn(Optional.of(defaultArticle()));
 
         // M2: the parts are summed from the schema, not from the list the caller holds, so a document with no
         // line answers an empty sum — the state every fixture starts from.
@@ -485,6 +489,24 @@ class SalesOrderServiceTest {
 
         testItemRequest = new SalesOrderItemRequest(
                 null, variantId, new BigDecimal("2.00"), new BigDecimal("100.00"), new BigDecimal("10.00"), null);
+    }
+
+    /**
+     * The article a line write states when a case does not state its own: the schema's default code, a product with
+     * no curated short name, and a {@code SIMPLE} product, which is the shape every pre-existing fixture has.
+     *
+     * <p>The three facts the ticket composes from are stated even here, because the snapshot columns are written on
+     * every path that creates a row: a case that wants a {@code MULTI} family or a short name states its own
+     * {@link LineArticleView} and wins over this one.</p>
+     */
+    private static LineArticleView defaultArticle() {
+        return new LineArticleView("NA", "Test Product", null, "Variant-1", Product.VARIANT_MODE_SIMPLE);
+    }
+
+    /** One article as the catalog gives it, for the cases that state what a line must copy. */
+    private static LineArticleView article(
+            String taxCode, String productName, String productShortName, String variantName, String variantMode) {
+        return new LineArticleView(taxCode, productName, productShortName, variantName, variantMode);
     }
 
     private Shift openShift(String status) {
@@ -4260,8 +4282,9 @@ class SalesOrderServiceTest {
         @DisplayName("adding a line asks for the product's code and the document's date, and stores both")
         void addItem_asksForTheCodeAndTheDocumentDate_andStoresBoth() {
             sellableVariant();
-            when(productVariantRepository.findProductTaxCodeByVariantId(variantId))
-                    .thenReturn(Optional.of("IVA"));
+            when(productVariantRepository.findLineArticleByVariantId(variantId))
+                    .thenReturn(Optional.of(
+                            article("IVA", "Test Product", null, "Variant-1", Product.VARIANT_MODE_SIMPLE)));
             when(taxRateService.resolve(
                             companyId, "IVA", regionId, testOrder.getOrderDate().toLocalDate()))
                     .thenReturn(Optional.of(new TaxRateResolution(
@@ -4290,8 +4313,9 @@ class SalesOrderServiceTest {
         @DisplayName("a code that needs a rate and has none refuses the line, naming the code and the date")
         void addItem_withNoRate_isRefusedNamingTheCodeAndTheDate() {
             sellableVariant();
-            when(productVariantRepository.findProductTaxCodeByVariantId(variantId))
-                    .thenReturn(Optional.of("IVA"));
+            when(productVariantRepository.findLineArticleByVariantId(variantId))
+                    .thenReturn(Optional.of(
+                            article("IVA", "Test Product", null, "Variant-1", Product.VARIANT_MODE_SIMPLE)));
             when(taxRateService.resolve(any(), any(), any(), any())).thenReturn(Optional.empty());
 
             assertThatThrownBy(() -> salesOrderService.addSalesOrderItem(orderId, testItemRequest))
@@ -4313,8 +4337,9 @@ class SalesOrderServiceTest {
         @DisplayName("a zero-by-definition code answers 0 without asking the rate table at all (D-a)")
         void addItem_withAZeroByDefinitionCode_neverAsksTheRateTable() {
             sellableVariant();
-            when(productVariantRepository.findProductTaxCodeByVariantId(variantId))
-                    .thenReturn(Optional.of("EXENTO"));
+            when(productVariantRepository.findLineArticleByVariantId(variantId))
+                    .thenReturn(Optional.of(
+                            article("EXENTO", "Test Product", null, "Variant-1", Product.VARIANT_MODE_SIMPLE)));
             when(itemRepository.findBySalesOrderIdAndEnabledTrue(orderId)).thenReturn(List.of());
             when(itemRepository.save(any(SalesOrderItem.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -4368,7 +4393,7 @@ class SalesOrderServiceTest {
             // Re-resolving here could only pick up a rate stated after the sale, and the document's date — the
             // thing a resolution is about — did not move.
             verifyNoInteractions(taxRateService);
-            verify(productVariantRepository, never()).findProductTaxCodeByVariantId(any());
+            verify(productVariantRepository, never()).findLineArticleByVariantId(any());
             assertThat(taxedLine.getTaxCode()).isEqualTo("IVA");
             assertThat(taxedLine.getTaxRate()).isEqualByComparingTo(new BigDecimal("0.160000"));
             assertThat(taxedLine.getQuantity()).isEqualByComparingTo(new BigDecimal("3.00"));
@@ -4396,8 +4421,9 @@ class SalesOrderServiceTest {
             when(companyStoreRepository.findById(companyStoreId)).thenReturn(Optional.of(testCompanyStore));
             when(productVariantRepository.existsByIdAndCompanyIdAndEnabledTrue(otherVariantId, companyId))
                     .thenReturn(true);
-            when(productVariantRepository.findProductTaxCodeByVariantId(otherVariantId))
-                    .thenReturn(Optional.of("IVA"));
+            when(productVariantRepository.findLineArticleByVariantId(otherVariantId))
+                    .thenReturn(
+                            Optional.of(article("IVA", "Other Product", null, "Other", Product.VARIANT_MODE_SIMPLE)));
             // A rate the OLD line did not carry. An 8% answer here is only reachable if the resolution really
             // ran again: the stored snapshot says 16%, and re-resolution is the one thing an edit may not do
             // for a line that stays the same article.
@@ -4435,6 +4461,79 @@ class SalesOrderServiceTest {
             when(companyStoreRepository.findById(companyStoreId)).thenReturn(Optional.of(testCompanyStore));
             when(productVariantRepository.existsByIdAndCompanyIdAndEnabledTrue(variantId, companyId))
                     .thenReturn(true);
+        }
+    }
+
+    // ─── The article a line states (S1, S2, S3 and S6) ─────────────────
+
+    /**
+     * The ticket's Variant cell, as the response composes it from the line's own snapshot.
+     *
+     * <p><b>What is pinned here and what is pinned elsewhere.</b> The rule has two halves: what the line
+     * <b>states</b> — the four columns — which only a database can prove, and what a reader <b>composes</b> from
+     * them, which is pure arithmetic over those columns. This suite pins the composition, one rule per case,
+     * because a composition bug is otherwise invisible behind a row that was written correctly. That the columns
+     * are written on create, kept on an edit and re-stated on a variant move belongs to
+     * {@code SalesOrderIntegrationTest}, where a row exists after the transaction.</p>
+     */
+    @Nested
+    @DisplayName("the article a line states: its short name, and the variant only on a family")
+    class ArticleSnapshotTests {
+
+        @Test
+        @DisplayName("S1: a SIMPLE article is named by its short name alone, with no variant appended")
+        void simpleArticle_answersTheShortNameAlone() {
+            lineOf(article("NA", "Test Product", "Remera", "Azul M", Product.VARIANT_MODE_SIMPLE));
+
+            var response = salesOrderService.addSalesOrderItem(orderId, testItemRequest);
+
+            assertThat(response.productVariantName())
+                    .as("a SIMPLE product is one article, so appending its variant would name the same thing twice")
+                    .isEqualTo("Remera");
+            assertThat(response.productShortNameSnapshot()).isEqualTo("Remera");
+            assertThat(response.variantModeSnapshot())
+                    .as("the mode travels with the names: it is what the composition consults")
+                    .isEqualTo(Product.VARIANT_MODE_SIMPLE);
+        }
+
+        @Test
+        @DisplayName("S2: a MULTI article is named by its short name, a middle dot, and the variant")
+        void multiArticle_answersTheShortNameAndTheVariant() {
+            lineOf(article("NA", "Test Product", "Remera", "Azul M", Product.VARIANT_MODE_MULTI));
+
+            var response = salesOrderService.addSalesOrderItem(orderId, testItemRequest);
+
+            assertThat(response.productVariantName())
+                    .as("two lines of one family are told apart by the variant, which a till scans")
+                    .isEqualTo("Remera · Azul M");
+            assertThat(response.variantNameSnapshot()).isEqualTo("Azul M");
+            assertThat(response.variantModeSnapshot()).isEqualTo(Product.VARIANT_MODE_MULTI);
+        }
+
+        @Test
+        @DisplayName("S6: a blank short name falls back to the product's full name")
+        void blankShortName_fallsBackToTheFullName() {
+            lineOf(article("NA", "Playera Cuello Redondo", "   ", "Azul M", Product.VARIANT_MODE_SIMPLE));
+
+            var response = salesOrderService.addSalesOrderItem(orderId, testItemRequest);
+
+            assertThat(response.productVariantName())
+                    .as("products.short_name is nullable, so the rule states what a product without one reads as")
+                    .isEqualTo("Playera Cuello Redondo");
+            assertThat(response.productShortNameSnapshot())
+                    .as("the stored value is reported as it is, so a client can tell it fell back")
+                    .isEqualTo("   ");
+        }
+
+        /** A line that can be written: the order, its store, the variant, and the article that answers for it. */
+        private void lineOf(LineArticleView article) {
+            when(salesOrderRepository.findById(orderId)).thenReturn(Optional.of(testOrder));
+            when(companyStoreRepository.findById(companyStoreId)).thenReturn(Optional.of(testCompanyStore));
+            when(productVariantRepository.existsByIdAndCompanyIdAndEnabledTrue(variantId, companyId))
+                    .thenReturn(true);
+            when(productVariantRepository.findLineArticleByVariantId(variantId)).thenReturn(Optional.of(article));
+            when(itemRepository.findBySalesOrderIdAndEnabledTrue(orderId)).thenReturn(List.of());
+            when(itemRepository.save(any(SalesOrderItem.class))).thenAnswer(invocation -> invocation.getArgument(0));
         }
     }
 
