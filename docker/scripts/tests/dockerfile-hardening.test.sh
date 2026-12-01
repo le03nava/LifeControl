@@ -123,6 +123,63 @@ for module in "${JAVA_MODULES[@]}"; do
 done
 
 # ------------------------------------------
+# The heap leaves room for the rest of the JVM
+# ------------------------------------------
+# A heap cap equal to the container cap is the one combination that leaves no margin: the JVM honours
+# `-Xmx` and still needs metaspace, code cache, thread stacks and direct buffers beside the heap, so the
+# cgroup OOM killer takes the process while the heap is still under its own ceiling and nothing lands in
+# the log. Measured on the API on 2026-11-30: `-Xms256m -Xmx512m` inside a 512m limit, killed by its own
+# cgroup (`constraint=CONSTRAINT_MEMCG`, `anon-rss:518056kB`) every 20 s while building the Spring
+# context, 394 restarts, the port never opened.
+#
+# A percentage cannot drift from the limit the way two literals can, and the limit that counts is the one
+# the stack actually ships: `setup-env.sh` copies `.env.template` into every `.env.<env>`, so a value
+# there shadows the compose default. Checking the percentage alone would pass at 60% of 256m.
+#
+# Only the API is checked: `api-gateway` still pins `-Xmx512m` under the same 512m limit and is the next
+# unit. Listing it here before fixing it would make this suite red for a defect the suite cannot fix.
+HEAP_HEADROOM_MODULE="life-control-api"
+HEAP_OFF_LIMIT_MIB=256
+heap_dockerfile="$REPO_ROOT/$HEAP_HEADROOM_MODULE/Dockerfile"
+
+check_equal "$HEAP_HEADROOM_MODULE: declares ENV JAVA_OPTS exactly once" "1" \
+	"$(grep -c '^ENV JAVA_OPTS=' "$heap_dockerfile" || true)"
+
+# Docker keeps the last ENV, so a stale earlier line must not be able to win.
+java_opts="$(grep '^ENV JAVA_OPTS=' "$heap_dockerfile" | tail -1 || true)"
+ram_pct="$(printf '%s' "$java_opts" | grep -oE 'MaxRAMPercentage=[0-9]+' | cut -d= -f2 || true)"
+
+check_equal "$HEAP_HEADROOM_MODULE: the heap is sized as a fraction of the container limit" "1" \
+	"$(printf '%s' "$java_opts" | grep -c 'MaxRAMPercentage=' || true)"
+check_equal "$HEAP_HEADROOM_MODULE: no absolute -Xmx competes with that fraction" "0" \
+	"$(printf '%s' "$java_opts" | grep -c -- '-Xmx' || true)"
+
+# to_mib <size> - `1g`/`1024m` to MiB, 0 when the size cannot be read.
+to_mib() {
+	case "$1" in
+	*g | *G) echo $((${1%[gG]} * 1024)) ;;
+	*m | *M) echo "${1%[mM]}" ;;
+	*) echo 0 ;;
+	esac
+}
+
+# The limit the stack ships: the template wins over the compose default, because that is the value every
+# materialized env file carries.
+shipped_limit="$(sed -n 's/^LIFECONTROL_API_MEMORY_LIMIT=//p' "$REPO_ROOT/docker/.env.template" | tail -1 || true)"
+if [ -z "$shipped_limit" ]; then
+	shipped_limit="$(sed -n 's/.*\${LIFECONTROL_API_MEMORY_LIMIT:-\([^}]*\)}.*/\1/p' "$REPO_ROOT/docker/docker-compose.yml" | head -1 || true)"
+fi
+limit_mib="$(to_mib "$shipped_limit")"
+heap_mib=$((limit_mib * ${ram_pct:-0} / 100))
+off_heap_mib=$((limit_mib - heap_mib))
+
+if [ "$limit_mib" -gt 0 ] && [ "$off_heap_mib" -ge "$HEAP_OFF_LIMIT_MIB" ]; then
+	pass "$HEAP_HEADROOM_MODULE: a $shipped_limit limit leaves ${off_heap_mib}MiB outside the ${heap_mib}MiB heap"
+else
+	fail "$HEAP_HEADROOM_MODULE: a ${shipped_limit:-unset} limit leaves only ${off_heap_mib}MiB outside the ${heap_mib}MiB heap (needs >=${HEAP_OFF_LIMIT_MIB}MiB)"
+fi
+
+# ------------------------------------------
 # Summary
 # ------------------------------------------
 echo "------------------------------------------"

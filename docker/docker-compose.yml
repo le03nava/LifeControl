@@ -838,10 +838,15 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    # 1g, not 512m: the JVM sizes its heap from this number (`-XX:MaxRAMPercentage=60` in
+    # life-control-api/Dockerfile), so a 512m cap left no room beside the heap. Measured 2026-11-30: the
+    # API was killed by its own cgroup at `anon-rss:518056kB` while booting, in a restart loop that never
+    # opened the port. The two numbers move together: this limit sets the heap, and the percentage keeps
+    # the margin for metaspace, code cache, stacks and direct buffers.
     deploy:
       resources:
         limits:
-          memory: ${LIFECONTROL_API_MEMORY_LIMIT:-512m}
+          memory: ${LIFECONTROL_API_MEMORY_LIMIT:-1g}
     healthcheck:
       test:
         [
