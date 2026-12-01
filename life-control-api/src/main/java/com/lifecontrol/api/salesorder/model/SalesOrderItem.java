@@ -117,23 +117,41 @@ public class SalesOrderItem extends Auditable {
      * The product's name as the catalog gave it when the line was written, so a ticket reprinted in a year reads
      * the same whatever the catalog says then (ADR-0002 decision 4).
      *
-     * <p><b>Why read-only.</b> {@code V81} is the only writer this column has ever had: the migration backfilled
-     * every line from the variant's product, and no application path states one — not the create, not the item
-     * endpoints, not the order's {@code PUT}. The mapping says what is true rather than promising a writer that
-     * does not exist. Mapping it and then editing it would also be the one thing the snapshot must not do: the
-     * whole point is that it is the value read at sale time, not the one read now.</p>
+     * <p><b>Who writes it.</b> The line writers in
+     * {@link com.lifecontrol.api.salesorder.service.SalesOrderService} state the four snapshots from the statement
+     * that already resolves the line's tax code, so a row is born knowing what it sold. {@code V81} is the writer
+     * the column had before that, for the rows that existed when it ran; a row written since then and left
+     * {@code null} is a row written by something that is not this service.</p>
      *
-     * <p>It is answered by {@link com.lifecontrol.api.salesorder.dto.SalesOrderItemResponse} as it is stored, and
-     * is therefore {@code null} on every line whose sale happened after the migration: that is a line with no
-     * snapshot, not a line with a wrong one, and filling it in the reader would invent the moment decision 4
-     * pins.</p>
+     * <p><b>Why it is only ever stated at creation.</b> A plain edit changes a quantity or a price, never the
+     * article, so it does not touch this column — the same rule decision 6 applies to the rate. The one exception
+     * is a line moved to another variant, which is no longer the article it named and is re-stated whole.</p>
      */
-    @Column(name = "product_name_snapshot", length = 255, insertable = false, updatable = false)
+    @Column(name = "product_name_snapshot", length = 255)
     private String productNameSnapshot;
 
-    /** The variant's name, on the same terms and with the same single writer as {@link #productNameSnapshot}. */
-    @Column(name = "variant_name_snapshot", length = 255, insertable = false, updatable = false)
+    /** The variant's name, on the same terms and with the same writers as {@link #productNameSnapshot}. */
+    @Column(name = "variant_name_snapshot", length = 255)
     private String variantNameSnapshot;
+
+    /**
+     * The product's **short** name, frozen beside the full one, because the ticket has to name the article the way
+     * the operator saw it (issue #1059). Nullable for the same reason `products.short_name` is: a product without
+     * one is displayed by its full name.
+     */
+    @Column(name = "product_short_name_snapshot", length = 100)
+    private String productShortNameSnapshot;
+
+    /**
+     * The product's variant mode (`SIMPLE` or `MULTI`) as it stood when the line was written.
+     *
+     * <p>It is frozen rather than read, and it is the authority the ticket's display rule consults: a `SIMPLE`
+     * article shows its short name alone, a `MULTI` one shows the short name plus the variant. Deriving it from
+     * the variant count would be a different question — a `MULTI` product with one variant is legal — so the
+     * column is copied, not inferred.
+     */
+    @Column(name = "variant_mode_snapshot", length = 6)
+    private String variantModeSnapshot;
 
     // `V81` also added `attributes_snapshot` (JSONB), and that column stays unmapped on purpose: nothing in the
     // tree reads it, and the two names above are what ADR-0002 step 5 says a reprint needs. A mapping with no
@@ -231,6 +249,14 @@ public class SalesOrderItem extends Auditable {
         return variantNameSnapshot;
     }
 
+    public String getProductShortNameSnapshot() {
+        return productShortNameSnapshot;
+    }
+
+    public String getVariantModeSnapshot() {
+        return variantModeSnapshot;
+    }
+
     public UUID getPromotionId() {
         return promotionId;
     }
@@ -266,6 +292,22 @@ public class SalesOrderItem extends Auditable {
 
     public void setDiscountApplied(BigDecimal discountApplied) {
         this.discountApplied = discountApplied;
+    }
+
+    /**
+     * States the article this line names. Called when the row is born, and by the only path that may legitimately
+     * restate it: a line moved to another variant, which is not the article whose name, short name and mode were
+     * copied. A plain edit cannot restate them, for the reason decision 4 pins.
+     */
+    public void stateArticle(
+            String productNameSnapshot,
+            String variantNameSnapshot,
+            String productShortNameSnapshot,
+            String variantModeSnapshot) {
+        this.productNameSnapshot = productNameSnapshot;
+        this.variantNameSnapshot = variantNameSnapshot;
+        this.productShortNameSnapshot = productShortNameSnapshot;
+        this.variantModeSnapshot = variantModeSnapshot;
     }
 
     public void setPromotionId(UUID promotionId) {

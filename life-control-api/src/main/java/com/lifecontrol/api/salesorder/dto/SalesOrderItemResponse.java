@@ -23,11 +23,21 @@ import java.util.UUID;
  *     {@code trg_sales_order_items_tax_and_total} and held by {@code ck_item_tax}
  * @param finalPrice the line's total as {@code V90} derives it: {@code subtotal - discount_applied +
  *     tax_amount}. It reports the stored line total and not the unit price the line was built from
- * @param productNameSnapshot the product's name as the catalog gave it when {@code V81} backfilled the line,
- *     so a ticket reprinted in a year reads the same whatever the catalog says then (decision 4). Null on a
- *     line written since: nothing in the application writes this column yet, and inventing one here would be
- *     a second snapshot with a different moment
+ * @param productNameSnapshot the product's name as the catalog gave it when the line was written — by {@code V81}
+ *     for the rows that existed when it ran, and by the line writers since — so a ticket reprinted in a year reads
+ *     the same whatever the catalog says then (decision 4). Null only on a row written by something other than
+ *     this service
  * @param variantNameSnapshot the variant's name, on the same terms as {@link #productNameSnapshot}
+ * @param productVariantName the article as the ticket prints it, composed from the three snapshot columns beside
+ *     it: the product's short name — or its full name when the catalog states no short name — and, on a
+ *     {@code MULTI} product, the variant's name after a {@code U+00B7} MIDDLE DOT between two spaces. Never the
+ *     literal {@code "null"}
+ * @param productShortNameSnapshot the product's short name as the catalog gave it, {@code null} when the catalog
+ *     stated none; it is the half {@link #productVariantName} falls back from, reported so a client can tell a
+ *     curated short name from a full one
+ * @param variantModeSnapshot the product's variant mode — {@code SIMPLE} or {@code MULTI} — frozen with the
+ *     names: it is the authority the composition reads, and deriving it from a variant count would be a different
+ *     question, because a {@code MULTI} product with one variant is legal
  */
 public record SalesOrderItemResponse(
         UUID id,
@@ -43,6 +53,9 @@ public record SalesOrderItemResponse(
         BigDecimal finalPrice,
         String productNameSnapshot,
         String variantNameSnapshot,
+        String productVariantName,
+        String productShortNameSnapshot,
+        String variantModeSnapshot,
         UUID promotionId,
         UUID statusId,
         String statusName,

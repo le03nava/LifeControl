@@ -496,10 +496,14 @@ public class FiscalDocumentSnapshotWriter {
      * What the concept states the customer bought.
      *
      * <p>The sale line's two name snapshots are the answer when they exist, and they are the answer this document
-     * prefers: a rename in the catalog must not restate an issued document. They are <b>null on almost every
-     * line</b> — {@code V81} backfilled the old ones and no application path has written one since — so a
-     * description composed only from them would be empty for every sale made after that migration. The catalogs
-     * are therefore the fallback, read here, once, by the only code allowed to read them.</p>
+     * prefers: a rename in the catalog must not restate an issued document. Since {@code T4} of
+     * {@code odd/tasks/sales-line-item-name.md} the line writers state them, so a line written by
+     * {@code SalesOrderService} carries both — <b>the short name is not used here on purpose</b>: the fiscal
+     * description names the article, and a curated label is a display convenience a stamped document must not
+     * degrade to. The catalogs stay as the fallback, because a row {@code V81} backfilled before the writers
+     * existed, or one written by anything other than that service, still carries no snapshot, and a description
+     * composed only from the snapshots would be empty for it. They are read here, once, by the only code allowed
+     * to read them.</p>
      */
     private static String describe(SalesOrderItem item, Product product, ProductVariant variant) {
         var productName =
