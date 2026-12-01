@@ -31,7 +31,16 @@ ENV SERVER_PORT=${SERVER_PORT:-8082}
 # refuses to start when its effective profile would be `dev` without the variable being declared,
 # so a container started without it (plain `docker run`, or a compose service that stopped
 # requiring it) fails loudly instead of logging every HTTP request and response body.
-ENV JAVA_OPTS="-Xms256m -Xmx512m -XX:+UseG1GC -XX:+UseContainerSupport"
+# The heap is a FRACTION of the container limit, never the limit itself. This image shipped
+# `-Xms256m -Xmx512m` while `docker/docker-compose.yml` caps the service at 512m, so the heap alone could
+# claim the whole cgroup and there was nothing left for what the JVM needs beside it: metaspace, the JIT
+# code cache, thread stacks, direct buffers. Measured 2026-11-30: the container was killed by its own
+# cgroup (`constraint=CONSTRAINT_MEMCG`, `anon-rss:518056kB`) every 20 s while it was still building the
+# Spring context, and it never opened its port. A percentage cannot drift from the limit the way two
+# literals can: raise LIFECONTROL_API_MEMORY_LIMIT and the heap follows with the headroom intact.
+# `-Xms` stays low on purpose: the old 256m was half of a 512m container committed before the first class
+# loaded, and a committed heap is memory the cgroup has already spent.
+ENV JAVA_OPTS="-Xms128m -XX:MaxRAMPercentage=60 -XX:+UseG1GC -XX:+UseContainerSupport"
 
 EXPOSE ${SERVER_PORT}
 
