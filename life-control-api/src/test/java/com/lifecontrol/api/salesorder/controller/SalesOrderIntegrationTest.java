@@ -2518,13 +2518,13 @@ class SalesOrderIntegrationTest extends AbstractPostgresIntegrationTest {
     }
 
     /**
-     * The two name snapshots of a line, written where {@code V81} writes them.
+     * The two name snapshots of a line, written where {@code V81} wrote them.
      *
-     * <p><b>Why the fixture is the writer.</b> The migration is the only writer those columns have ever had: it
-     * backfilled every existing line from the variant's product and its own name, and no path in the application
-     * states one yet (ADR-0002 step 5's writer is a later unit). A case that asserts the response reports them
-     * therefore has to state the row the way the migration left it, and the fact that this helper is the only way
-     * to do it is exactly what the column's javadoc records.</p>
+     * <p><b>Why the fixture is the writer.</b> {@code V81} backfilled every existing line from the variant's product
+     * and its own name, and since {@code T4} of {@code odd/tasks/sales-line-item-name.md} the line writers state the
+     * same columns. The rows the migration wrote are still out there, and they are the ones a reader has to answer
+     * for, so this helper states a row as that backfill left it. It is also the only way a case can write names the
+     * catalog never had, which is the half that proves the reader reads the column.</p>
      */
     private void writeSnapshotsAsV81Did(UUID itemId, String productName, String variantName) {
         inTransaction(() -> jdbcTemplate.update(
@@ -3493,10 +3493,12 @@ class SalesOrderIntegrationTest extends AbstractPostgresIntegrationTest {
          * would answer {@code null} here and nowhere else — which is why the assertion is on the create's own
          * response and not only on a later GET.</p>
          *
-         * <p><b>The names come from the row, and the fixture states them.</b> {@code V81} is the only writer of
-         * the two snapshot columns today, so the case writes what the migration wrote for an existing line — and
-         * then writes names the catalog never had, because a snapshot that tracked the catalog would not be a
-         * snapshot at all (ADR-0002 decision 4).</p>
+         * <p><b>The names come from the row.</b> Two writers state them and the case reads both: the create's own
+         * response reports what the line writer copied from the catalog, and the {@code UPDATE} below states the
+         * names a row {@code V81} backfilled carries — a row written before the writers existed, or by anything
+         * other than this service. What neither half may do is follow the catalog, which is why the second one
+         * writes names the catalog never had: a snapshot that tracked the catalog would not be a snapshot at all
+         * (ADR-0002 decision 4).</p>
          */
         @Test
         @DisplayName("the line's response states its parts and the snapshot names, as the catalog gave them")
@@ -3527,7 +3529,12 @@ class SalesOrderIntegrationTest extends AbstractPostgresIntegrationTest {
             assertThat(decimalOf(line, "taxAmount")).isEqualByComparingTo(BigDecimal.ZERO);
             assertThat(decimalOf(line, "finalPrice")).isEqualByComparingTo(new BigDecimal("200.0000"));
             assertThat(line.get("taxCode").asText()).isEqualTo("NA");
+            assertThat(line.get("productNameSnapshot").asText())
+                    .as("the line is born stating what it sold, from the catalog of the moment it was written")
+                    .isEqualTo("Test Product");
+            assertThat(line.get("variantNameSnapshot").asText()).isEqualTo(variant.getVariantName());
 
+            // And a row that predates that writer — the shape V81 left behind — reads the same way.
             writeSnapshotsAsV81Did(itemId, "Test Product", variant.getVariantName());
             var named = itemFromReadEndpoint(orderId, itemId);
             assertThat(named.get("productNameSnapshot").asText())
@@ -3869,6 +3876,231 @@ class SalesOrderIntegrationTest extends AbstractPostgresIntegrationTest {
                 return saved;
             });
         }
+    }
+
+    // ─── T4/T6 — the line states the article it sold (S1, S2, S3, S6) ────
+
+    /**
+     * The article snapshot against a database: the four columns are stated when the row is born, kept when the
+     * document is edited, and re-stated only when the line stops being the same article.
+     *
+     * <p><b>Why every case states a catalog fact and then reads the row.</b> A response can be assembled from the
+     * live catalog — the join the read path deliberately does not pay for — and would then report a renamed
+     * article for a document that was closed months ago. Each case therefore renames the article <i>after</i> the
+     * sale, so the answer that comes back can only be the one the line froze (ADR-0002 decision 4, S3).</p>
+     *
+     * <p><b>What a mock cannot prove.</b> {@code SalesOrderServiceTest} pins the composition of the label from the
+     * four columns, one rule per case. What it cannot see is that the columns are on the row: a mock repository
+     * keeps no row, and the JPA mapping is what decides that {@code stateArticle} reaches the insert at all.</p>
+     */
+    @Nested
+    @DisplayName("T4/T6 The line states the article it sold — on create, on the PUT, and on a variant move")
+    class LineArticleSnapshotTests {
+
+        @Test
+        @DisplayName("S2/S3: a created line states the four columns, and a later rename does not restate it")
+        void createdLine_statesTheArticle_andARenameDoesNotRestateIt() throws Exception {
+            var sold = soldArticle("Playera Cuello Redondo", "Playera", "Azul M", Product.VARIANT_MODE_MULTI, "10.00");
+
+            var placed = createOrder(line(null, sold.variant().getId(), "2.00"));
+
+            var written = itemFromReadEndpoint(
+                    placed.orderId(), placed.itemId(sold.variant().getId()));
+            assertArticle(
+                    written,
+                    "Playera Cuello Redondo",
+                    "Playera",
+                    "Azul M",
+                    Product.VARIANT_MODE_MULTI,
+                    "Playera · Azul M");
+
+            // The rename is the whole point: the line was sold before it happened.
+            renameInCatalog(sold, "Playera Cuello Redondo (nueva)", "Playera nueva", "Azul M renovado");
+
+            var reprinted = itemFromReadEndpoint(
+                    placed.orderId(), placed.itemId(sold.variant().getId()));
+            assertArticle(
+                    reprinted,
+                    "Playera Cuello Redondo",
+                    "Playera",
+                    "Azul M",
+                    Product.VARIANT_MODE_MULTI,
+                    "Playera · Azul M");
+        }
+
+        @Test
+        @DisplayName("S1/S6: a SIMPLE article with no short name is named by its full name alone")
+        void simpleArticleWithoutAShortName_isNamedByItsFullName() throws Exception {
+            var sold = soldArticle("Playera Cuello Redondo", null, "unica", Product.VARIANT_MODE_SIMPLE, "10.00");
+
+            var placed = createOrder(line(null, sold.variant().getId(), "2.00"));
+
+            var written = itemFromReadEndpoint(
+                    placed.orderId(), placed.itemId(sold.variant().getId()));
+            assertArticle(
+                    written,
+                    "Playera Cuello Redondo",
+                    null,
+                    "unica",
+                    Product.VARIANT_MODE_SIMPLE,
+                    "Playera Cuello Redondo");
+        }
+
+        @Test
+        @DisplayName("S3: the PUT that replaces the lines states them, from the article each new row names")
+        void putReplacingTheLines_statesTheArticleOfEachNewRow() throws Exception {
+            var sold = soldArticle("Playera Cuello Redondo", "Playera", "Azul M", Product.VARIANT_MODE_MULTI, "10.00");
+            var replacement = soldArticle("Taza de cafe", "Taza", "350 ml", Product.VARIANT_MODE_MULTI, "10.00");
+            var placed = createOrder(line(null, sold.variant().getId(), "2.00"));
+
+            // No id: the order-level PUT's insert branch, which is a replacement rather than an edit.
+            var replaced = updateOrderItems(
+                    placed.orderId(), line(null, replacement.variant().getId(), "1.00"));
+
+            var written = itemFromReadEndpoint(
+                    replaced.orderId(), replaced.itemId(replacement.variant().getId()));
+            assertArticle(written, "Taza de cafe", "Taza", "350 ml", Product.VARIANT_MODE_MULTI, "Taza · 350 ml");
+        }
+
+        @Test
+        @DisplayName("S3: editing a quantity keeps the article the line stated, whatever the catalog says now")
+        void editingTheQuantity_doesNotRewriteTheSnapshot() throws Exception {
+            var sold = soldArticle("Playera Cuello Redondo", "Playera", "Azul M", Product.VARIANT_MODE_MULTI, "10.00");
+            var placed = createOrder(line(null, sold.variant().getId(), "2.00"));
+            var itemId = placed.itemId(sold.variant().getId());
+            renameInCatalog(sold, "Playera Cuello Redondo (nueva)", "Playera nueva", "Azul M renovado");
+
+            mockMvc.perform(put("/api/sales-orders/{id}/items/{itemId}", placed.orderId(), itemId)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(
+                                    line(itemId, sold.variant().getId(), "3.00")))
+                            .with(scopedSalesJwt()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.quantity").value(3.00))
+                    .andExpect(jsonPath("$.productVariantName").value("Playera · Azul M"));
+
+            var edited = itemFromReadEndpoint(placed.orderId(), itemId);
+            assertArticle(
+                    edited,
+                    "Playera Cuello Redondo",
+                    "Playera",
+                    "Azul M",
+                    Product.VARIANT_MODE_MULTI,
+                    "Playera · Azul M");
+            assertThat(decimalOf(edited, "quantity"))
+                    .as("the edit did reach the row it belongs to")
+                    .isEqualByComparingTo(new BigDecimal("3.0000"));
+        }
+
+        @Test
+        @DisplayName("S3: moving a line to another variant re-states the article, on both paths that can do it")
+        void movingTheLineToAnotherVariant_restatesTheArticle() throws Exception {
+            var first = soldArticle("Playera Cuello Redondo", "Playera", "Azul M", Product.VARIANT_MODE_MULTI, "10.00");
+            var second = soldArticle("Taza de cafe", "Taza", "350 ml", Product.VARIANT_MODE_MULTI, "10.00");
+            var placed = createOrder(line(null, first.variant().getId(), "2.00"));
+            var itemId = placed.itemId(first.variant().getId());
+
+            // The item-level PUT: the line now names another article, so its snapshot cannot survive.
+            mockMvc.perform(put("/api/sales-orders/{id}/items/{itemId}", placed.orderId(), itemId)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(
+                                    line(itemId, second.variant().getId(), "2.00")))
+                            .with(scopedSalesJwt()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.productVariantName").value("Taza · 350 ml"));
+
+            assertArticle(
+                    itemFromReadEndpoint(placed.orderId(), itemId),
+                    "Taza de cafe",
+                    "Taza",
+                    "350 ml",
+                    Product.VARIANT_MODE_MULTI,
+                    "Taza · 350 ml");
+
+            // And the order-level PUT's update branch, which is the other site that may restate it.
+            updateOrderItems(placed.orderId(), line(itemId, first.variant().getId(), "2.00"));
+
+            assertArticle(
+                    itemFromReadEndpoint(placed.orderId(), itemId),
+                    "Playera Cuello Redondo",
+                    "Playera",
+                    "Azul M",
+                    Product.VARIANT_MODE_MULTI,
+                    "Playera · Azul M");
+        }
+
+        /** The four columns and the label composed from them, as the API answers one line. */
+        private void assertArticle(
+                JsonNode line, String productName, String shortName, String variantName, String mode, String label) {
+            assertThat(textOf(line, "productNameSnapshot"))
+                    .as("the full name as the catalog gave it: the CFDI description reads this column")
+                    .isEqualTo(productName);
+            assertThat(textOf(line, "variantNameSnapshot")).isEqualTo(variantName);
+            assertThat(textOf(line, "productShortNameSnapshot"))
+                    .as("the curated short name travels in its own column, absent when the catalog states none")
+                    .isEqualTo(shortName);
+            assertThat(textOf(line, "variantModeSnapshot"))
+                    .as("the mode is what decides whether the variant is named too, so it is frozen beside them")
+                    .isEqualTo(mode);
+            assertThat(textOf(line, "productVariantName"))
+                    .as("the ticket's label, composed from the row's own columns")
+                    .isEqualTo(label);
+        }
+
+        /** A JSON field as text, or {@code null} when the response states none. */
+        private String textOf(JsonNode node, String field) {
+            var value = node.get(field);
+            return value == null || value.isNull() ? null : value.asText();
+        }
+
+        /**
+         * One catalog article: the three facts a ticket names it by, and a stocked variant of it.
+         *
+         * <p>The variant carries a barcode because {@code trg_variant_matches_mode} ({@code V56}) requires one on
+         * every {@code MULTI} product, and the stock exists because the fixtures of this suite book every opening
+         * through the ledger's own writer.</p>
+         */
+        private SoldArticle soldArticle(
+                String productName, String shortName, String variantName, String variantMode, String stock) {
+            return TenantFixtures.inTenant(companyId, () -> {
+                var product = productRepository.save(Product.builder()
+                        .sku("SKU-ARTICLE-" + UUID.randomUUID().toString().substring(0, 8))
+                        .name(productName)
+                        .shortName(shortName)
+                        .variantMode(variantMode)
+                        .company(companyRepository.findById(companyId).orElseThrow())
+                        .enabled(true)
+                        .build());
+                var variant = new ProductVariant();
+                variant.setProductId(product.getId());
+                variant.setCompanyId(companyId);
+                variant.setMeasureUnitId(pieceUnitId());
+                variant.setBarCode("BAR-" + UUID.randomUUID().toString().substring(0, 12));
+                variant.setVariantName(variantName);
+                variant.setEnabled(true);
+                var saved = productVariantRepository.save(variant);
+                saveStoreStock(saved.getId(), new BigDecimal(stock), new BigDecimal("60.00"));
+                return new SoldArticle(product.getId(), saved);
+            });
+        }
+
+        /** The catalog edited after the sale: the fact a written document must never follow. */
+        private void renameInCatalog(SoldArticle article, String productName, String shortName, String variantName) {
+            TenantFixtures.inTenant(companyId, () -> {
+                var product = productRepository.findById(article.productId()).orElseThrow();
+                product.setName(productName);
+                product.setShortName(shortName);
+                productRepository.save(product);
+                var variant = productVariantRepository
+                        .findById(article.variant().getId())
+                        .orElseThrow();
+                variant.setVariantName(variantName);
+                productVariantRepository.save(variant);
+            });
+        }
+
+        /** A product id and the variant of it this class sells. */
+        private record SoldArticle(UUID productId, ProductVariant variant) {}
     }
 
     // ─── 5.11 Store reassignment refused while items hold stock ──

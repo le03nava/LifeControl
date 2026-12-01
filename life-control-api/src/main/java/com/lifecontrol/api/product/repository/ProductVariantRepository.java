@@ -1,6 +1,7 @@
 package com.lifecontrol.api.product.repository;
 
 import com.lifecontrol.api.measureunit.model.MeasureUnitType;
+import com.lifecontrol.api.product.dto.LineArticleView;
 import com.lifecontrol.api.product.dto.ProductVariantResponse;
 import com.lifecontrol.api.product.dto.ProductVariantSearchResponse;
 import com.lifecontrol.api.product.model.ProductVariant;
@@ -144,6 +145,31 @@ public interface ProductVariantRepository extends JpaRepository<ProductVariant, 
             WHERE pv.id = :variantId
             """)
     Optional<String> findProductTaxCodeByVariantId(@Param("variantId") UUID variantId);
+
+    /**
+     * The article a sales line states when it is written: the code every line copies with its rate, the two names a
+     * reprint reads, and the short name and variant mode the ticket's label is composed from.
+     *
+     * <p><b>Why one statement.</b> The line writers already run one query per line to resolve the tax code
+     * ({@link #findProductTaxCodeByVariantId}), and this projection answers that same question once, with the three
+     * extra columns attached. Two queries would be a second round trip for a row the caller is about to insert.</p>
+     *
+     * <p><b>Why not a join on read instead.</b> The values are copied onto the line ({@code V81}, {@code V115})
+     * because a rename in the catalog must not restate a closed document, and because the item mapper runs per row:
+     * resolving the article there would pay one statement per line of every order read.</p>
+     *
+     * <p>{@code products} is policy-armed ({@code ENABLE} + {@code FORCE}), so an empty answer is not "a product
+     * with no name": it is a variant this tenant cannot see, which the caller answers as a 404 — the same reading
+     * {@link #findProductTaxCodeByVariantId} documents.</p>
+     */
+    @Query("""
+            SELECT new com.lifecontrol.api.product.dto.LineArticleView(
+                p.taxCode, p.name, p.shortName, pv.variantName, p.variantMode)
+            FROM ProductVariant pv
+            JOIN Product p ON p.id = pv.productId
+            WHERE pv.id = :variantId
+            """)
+    Optional<LineArticleView> findLineArticleByVariantId(@Param("variantId") UUID variantId);
 
     // ─── Measure-unit type coherence (D4) ─────────────────────────────────
 

@@ -842,6 +842,10 @@ describe('SalesOrderEdit', () => {
       expect(newItem.productVariantId).toBe('pv-new');
       expect(newItem.quantity).toBe(1);
       expect(newItem.listPrice).toBe(75);
+      // The cell is the server's label, never something the client composes: it arrives on the line and is
+      // carried through the mapping untouched (issue #1059). This is the assertion the invented-only fixture
+      // hid, because the field used to exist in the spec and not in the response.
+      expect(newItem.productVariantName).toBe('Widget Blue - Medium');
       expect(newItem.id).toBe('item-pv-new');
     });
 

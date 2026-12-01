@@ -13,7 +13,9 @@ import com.lifecontrol.api.inventory.ledger.StockLedgerEngine;
 import com.lifecontrol.api.inventory.ledger.StockLedgerEngine.SaleChange;
 import com.lifecontrol.api.paymentmethod.exception.PaymentMethodNotFoundException;
 import com.lifecontrol.api.paymentmethod.repository.PaymentMethodRepository;
+import com.lifecontrol.api.product.dto.LineArticleView;
 import com.lifecontrol.api.product.exception.ProductVariantNotFoundException;
+import com.lifecontrol.api.product.model.Product;
 import com.lifecontrol.api.product.repository.ProductVariantRepository;
 import com.lifecontrol.api.salesorder.dto.ChargeSalesOrderRequest;
 import com.lifecontrol.api.salesorder.dto.SalePaymentRequest;
@@ -272,24 +274,26 @@ public class SalesOrderService {
         if (request.items() != null && !request.items().isEmpty()) {
             for (var reqItem : request.items()) {
                 var discount = reqItem.discountApplied() != null ? reqItem.discountApplied() : BigDecimal.ZERO;
-                // The copy: a row is born here, so its code and rate are resolved now and never again. The
-                // document's own date is the one allocated above and stored on the header, which is what makes
-                // "the rate that applies" a fact about this sale and not about when a reader looks at it.
-                // The region comes from the store this path already holds: since `V95` a rate is scoped by the
-                // place the document is sold in, and the store's chain is what answers which place that is.
-                var tax = lineTaxFor(companyId, taxRegionIdOf(store), reqItem.productVariantId(), orderDate);
+                // The copy: a row is born here, so its code, its rate and the article it names are resolved now
+                // and never again. The document's own date is the one allocated above and stored on the header,
+                // which is what makes "the rate that applies" a fact about this sale and not about when a reader
+                // looks at it. The region comes from the store this path already holds: since `V95` a rate is
+                // scoped by the place the document is sold in, and the store's chain is what answers which place
+                // that is.
+                var snapshot = lineSnapshotFor(companyId, taxRegionIdOf(store), reqItem.productVariantId(), orderDate);
                 var newItem = SalesOrderItem.builder()
                         .salesOrderId(saved.getId())
                         .productVariantId(reqItem.productVariantId())
                         .quantity(reqItem.quantity())
                         .listPrice(reqItem.listPrice())
                         .discountApplied(discount)
-                        .taxCode(tax.taxCode())
-                        .taxRate(tax.taxRate())
+                        .taxCode(snapshot.taxCode())
+                        .taxRate(snapshot.taxRate())
                         .promotionId(reqItem.promotionId())
                         .status(INITIAL_ITEM_STATE)
                         .enabled(true)
                         .build();
+                stateArticle(newItem, snapshot.article());
                 var savedItem = itemRepository.save(newItem);
                 recordItemCreated(companyId, savedItem);
             }
@@ -317,7 +321,7 @@ public class SalesOrderService {
 
         validateCustomerExists(request.customerId());
         // The store is kept, not just checked: it is the order's place, and since `V95` the place is part of the
-        // question a line's rate answers (`lineTaxFor` names the region this chain resolves).
+        // question a line's rate answers (`lineSnapshotFor` names the region this chain resolves).
         var store = validateCompanyStoreExists(request.companyStoreId());
         if (request.shiftId() != null) {
             validateShiftExists(request.shiftId());
@@ -392,22 +396,24 @@ public class SalesOrderService {
                     // when a discount or a quantity changes.
                     //
                     // THE ONE EXCEPTION, because it is a different fact and not a rate change: a line moved to
-                    // another variant stops being the same article, so the code its product declares and the rate
-                    // the document's date resolves are taken again. Keeping the previous article's snapshot would
-                    // tax this sale with a code its product does not declare — a wrong number, silently, which is
-                    // the failure this unit exists to remove.
+                    // another variant stops being the same article, so the article it names, the code its product
+                    // declares and the rate the document's date resolves are taken again. Keeping the previous
+                    // article's snapshot would tax this sale with a code its product does not declare — a wrong
+                    // number, silently, which is the failure this unit exists to remove — and would print a ticket
+                    // that names an article this line no longer sells.
                     if (variantChanged) {
-                        var tax = lineTaxFor(
+                        var snapshot = lineSnapshotFor(
                                 so.getCompanyId(), taxRegionIdOf(store), reqItem.productVariantId(), so.getOrderDate());
-                        item.setTaxCode(tax.taxCode());
-                        item.setTaxRate(tax.taxRate());
+                        item.setTaxCode(snapshot.taxCode());
+                        item.setTaxRate(snapshot.taxRate());
+                        stateArticle(item, snapshot.article());
                     }
                     itemRepository.save(item);
                 } else {
                     // INSERT: new item with default "Pending" status
                     var discount = reqItem.discountApplied() != null ? reqItem.discountApplied() : BigDecimal.ZERO;
                     // A new row is a new sale, so the copy runs here for the same reason it runs on the create.
-                    var tax = lineTaxFor(
+                    var snapshot = lineSnapshotFor(
                             so.getCompanyId(), taxRegionIdOf(store), reqItem.productVariantId(), so.getOrderDate());
                     var newItem = SalesOrderItem.builder()
                             .salesOrderId(id)
@@ -415,12 +421,13 @@ public class SalesOrderService {
                             .quantity(reqItem.quantity())
                             .listPrice(reqItem.listPrice())
                             .discountApplied(discount)
-                            .taxCode(tax.taxCode())
-                            .taxRate(tax.taxRate())
+                            .taxCode(snapshot.taxCode())
+                            .taxRate(snapshot.taxRate())
                             .promotionId(reqItem.promotionId())
                             .status(INITIAL_ITEM_STATE)
                             .enabled(true)
                             .build();
+                    stateArticle(newItem, snapshot.article());
                     var savedItem = itemRepository.save(newItem);
                     recordItemCreated(so.getCompanyId(), savedItem);
                 }
@@ -773,8 +780,10 @@ public class SalesOrderService {
 
         var discountApplied = request.discountApplied() != null ? request.discountApplied() : BigDecimal.ZERO;
 
-        // A row is born on this path too, so the tax snapshot is resolved here and nowhere else on it (S1).
-        var tax = lineTaxFor(so.getCompanyId(), taxRegionIdOf(store), request.productVariantId(), so.getOrderDate());
+        // A row is born on this path too, so the tax snapshot and the article are resolved here and nowhere else
+        // on it (S1, S3).
+        var snapshot =
+                lineSnapshotFor(so.getCompanyId(), taxRegionIdOf(store), request.productVariantId(), so.getOrderDate());
 
         var item = SalesOrderItem.builder()
                 .salesOrderId(salesOrderId)
@@ -782,12 +791,13 @@ public class SalesOrderService {
                 .quantity(request.quantity())
                 .listPrice(request.listPrice())
                 .discountApplied(discountApplied)
-                .taxCode(tax.taxCode())
-                .taxRate(tax.taxRate())
+                .taxCode(snapshot.taxCode())
+                .taxRate(snapshot.taxRate())
                 .promotionId(request.promotionId())
                 .status(INITIAL_ITEM_STATE)
                 .enabled(true)
                 .build();
+        stateArticle(item, snapshot.article());
 
         var saved = itemRepository.save(item);
         recordItemCreated(so.getCompanyId(), saved);
@@ -842,10 +852,11 @@ public class SalesOrderService {
         item.setPromotionId(request.promotionId());
 
         if (variantChanged) {
-            var tax =
-                    lineTaxFor(so.getCompanyId(), taxRegionIdOf(store), request.productVariantId(), so.getOrderDate());
-            item.setTaxCode(tax.taxCode());
-            item.setTaxRate(tax.taxRate());
+            var snapshot = lineSnapshotFor(
+                    so.getCompanyId(), taxRegionIdOf(store), request.productVariantId(), so.getOrderDate());
+            item.setTaxCode(snapshot.taxCode());
+            item.setTaxRate(snapshot.taxRate());
+            stateArticle(item, snapshot.article());
         }
 
         var updated = itemRepository.save(item);
@@ -1134,13 +1145,14 @@ public class SalesOrderService {
     // ─── The line's tax snapshot (ADR-0002 decision 6) ──────────────────
 
     /**
-     * The two facts a line snapshots when its row is created: the catalog code its product declares, and the rate
-     * that applies to the document's date.
+     * Everything a line states about itself when its row is created: the article it names, the catalog code its
+     * product declares, and the rate that applies to the document's date.
      *
-     * <p>It is a value and not two setters at each of the three creation sites, so the two columns cannot be
-     * stated apart: a code without its rate would be a line whose {@code ck_item_tax} disagrees with the sale.
+     * <p>It is a value and not setters at each creation site, so the columns cannot be stated apart: a code without
+     * its rate would be a line whose {@code ck_item_tax} disagrees with the sale, and names without the short name
+     * and the mode cannot be displayed by the rule the ticket follows.</p>
      */
-    private record LineTax(String taxCode, BigDecimal taxRate) {}
+    private record LineSnapshot(String taxCode, BigDecimal taxRate, LineArticleView article) {}
 
     /**
      * Resolves the tax a line being written must carry: the code from the sold variant's product, and the rate the
@@ -1167,11 +1179,13 @@ public class SalesOrderService {
      * a distinction nothing branches on. The line is refused before it is written, so the whole document rolls back
      * and no order row survives a refusal.</p>
      *
-     * <p><b>Why no rate change can reach a line twice.</b> This method has exactly three callers, and all three
-     * create a row (the order's create, the order-level PUT's insert branch and {@code addSalesOrderItem}). Every
-     * path that mutates an existing row — the PUT's update branch and {@code updateSalesOrderItem} — deliberately
-     * does not call it: the stored pair is the snapshot of the sale, and re-resolving on an edit could only pick up
-     * a backdated rate that must not touch a past sale.</p>
+     * <p><b>Why no rate change can reach a line twice.</b> This method has five callers. Three create a row (the
+     * order's create, the order-level PUT's insert branch and {@code addSalesOrderItem}) and state the whole
+     * snapshot there. Two re-state it for the one fact that is not a re-resolution: a line moved to another variant
+     * (the order-level PUT's update branch and {@code updateSalesOrderItem}), because that line is no longer the
+     * article it named. Every other path that mutates an existing row deliberately does not call it: the stored pair
+     * is the snapshot of the sale, and re-resolving on an edit could only pick up a backdated rate that must not
+     * touch a past sale.</p>
      *
      * @param companyId the company that files the rate — the order's tenant, never a global default
      * @param companyRegionId the region of the order's store, or {@code null} when the caller knows none — the
@@ -1184,22 +1198,25 @@ public class SalesOrderService {
      * @throws ProductVariantNotFoundException (404) when the variant is not readable, which also means the sale the
      *     line would be written into has nothing to sell
      */
-    private LineTax lineTaxFor(UUID companyId, UUID companyRegionId, UUID productVariantId, LocalDateTime orderDate) {
-        var taxCode = productVariantRepository
-                .findProductTaxCodeByVariantId(productVariantId)
-                // The code is NOT NULL since V89, so an empty answer is not "a product with no code": it is a
-                // variant (or its product) this tenant cannot see, which is the 404 the other two line-write
-                // sites already answer for the same reason.
+    private LineSnapshot lineSnapshotFor(
+            UUID companyId, UUID companyRegionId, UUID productVariantId, LocalDateTime orderDate) {
+        // One statement answers the article and the code: the projection carries the two names, the short name and
+        // the mode the line is about to state, beside the code its rate is resolved from. The code is NOT NULL since
+        // V89, so an empty answer is not "a product with no code": it is a variant (or its product) this tenant
+        // cannot see, which is the 404 the other line-write sites already answer for the same reason.
+        var article = productVariantRepository
+                .findLineArticleByVariantId(productVariantId)
                 .orElseThrow(() -> new ProductVariantNotFoundException(productVariantId));
+        var taxCode = article.taxCode();
 
         if (TaxCodeService.isZeroRateByDefinition(taxCode)) {
-            return new LineTax(taxCode, BigDecimal.ZERO);
+            return new LineSnapshot(taxCode, BigDecimal.ZERO, article);
         }
 
         var documentDate = orderDate.toLocalDate();
         return taxRateService
                 .resolve(companyId, taxCode, companyRegionId, documentDate)
-                .map(resolution -> new LineTax(resolution.taxCode(), resolution.rate()))
+                .map(resolution -> new LineSnapshot(resolution.taxCode(), resolution.rate(), article))
                 .orElseThrow(() -> new IllegalArgumentException("Cannot write the line: tax code "
                         + taxCode + " has no enabled rate applicable on " + documentDate
                         + ", the document's date. The sale is refused rather than taxed at zero (ADR-0002 "
@@ -1207,6 +1224,57 @@ public class SalesOrderService {
                         + "zero by definition (" + String.join(", ", TaxCodeService.ZERO_RATE_CODES)
                         + "), and otherwise the "
                         + "company has to state the rate that applies from " + documentDate + " onward."));
+    }
+
+    // ─── The article a line states (S1, S2, S3 of odd/tasks/sales-line-item-name.md) ──
+
+    /**
+     * The separator the ticket joins an article's two halves with: a space, {@code U+00B7} MIDDLE DOT and a space.
+     *
+     * <p>It is one constant and not a literal at the composition, because the label is read on a printed ticket:
+     * a different separator in two places is two labels for the same article, and the middle dot is what reads as
+     * "this one, of that family" without sharing a glyph with any name the catalog may hold.</p>
+     */
+    private static final String ARTICLE_NAME_SEPARATOR = " \u00B7 ";
+
+    /**
+     * States the article a line names, from the one projection that resolved it.
+     *
+     * <p><b>Why a helper instead of four setters at each site.</b> The four columns are one fact — the article as
+     * the catalog gave it when the row was written (S3) — and the sites that write them are exactly the five that
+     * write the tax snapshot. Stating them together is what makes a line born carrying three of the four
+     * impossible, and it is what lets the two variant-move paths re-state the whole article instead of the half
+     * they happen to remember.</p>
+     */
+    private static void stateArticle(SalesOrderItem item, LineArticleView article) {
+        item.stateArticle(
+                article.productName(), article.variantName(), article.productShortName(), article.variantMode());
+    }
+
+    /**
+     * The label the ticket's Variant cell shows, composed from the line's own snapshot.
+     *
+     * <p><b>Why the short name and not the full one.</b> The operator picked the article by the short name the
+     * catalog curates, so a {@code SIMPLE} article is named exactly that (S1) — appending its variant would name
+     * one article twice. A {@code MULTI} article is not one article: its variants are what a till scans, so the
+     * variant name is what tells two lines of the same family apart (S2).</p>
+     *
+     * <p><b>Why the fallback, and why the mode.</b> {@code products.short_name} is nullable, so the rule is stated
+     * rather than implied (S6): an article without one reads by its full name, which is never blank because
+     * {@code products.name} is {@code NOT NULL}. Only a row written by something other than this service can
+     * carry neither, and that row answers the empty string — never the literal {@code "null"}, which is what a
+     * plain concatenation of an absent snapshot would print on a customer's ticket.</p>
+     */
+    private static String composedArticleName(SalesOrderItem item) {
+        var shortName = item.getProductShortNameSnapshot();
+        var displayName =
+                StringUtils.hasText(shortName) ? shortName : Objects.toString(item.getProductNameSnapshot(), "");
+        var variantName = item.getVariantNameSnapshot();
+        // The mode is consulted, never inferred from the variant name: a MULTI product with one variant is legal,
+        // and a variant whose name happens to be blank is still a family's line.
+        return Product.VARIANT_MODE_MULTI.equals(item.getVariantModeSnapshot()) && StringUtils.hasText(variantName)
+                ? displayName + ARTICLE_NAME_SEPARATOR + variantName
+                : displayName;
     }
 
     // ─── The typed state machine ────────────────────────────────────────
@@ -1608,6 +1676,9 @@ public class SalesOrderService {
                 item.getFinalPrice(),
                 item.getProductNameSnapshot(),
                 item.getVariantNameSnapshot(),
+                composedArticleName(item),
+                item.getProductShortNameSnapshot(),
+                item.getVariantModeSnapshot(),
                 item.getPromotionId(),
                 status == null ? null : status.getId(),
                 status == null ? null : status.getStatusName(),
