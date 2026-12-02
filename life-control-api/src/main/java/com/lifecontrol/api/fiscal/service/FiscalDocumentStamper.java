@@ -8,6 +8,7 @@ import com.lifecontrol.api.fiscal.FiscalStampRequest;
 import com.lifecontrol.api.fiscal.FiscalStampResult;
 import com.lifecontrol.api.fiscal.dto.FiscalDocumentDraft;
 import com.lifecontrol.api.fiscal.dto.FiscalDocumentStamp;
+import com.lifecontrol.api.fiscal.dto.FiscalReceiverRequest;
 import com.lifecontrol.api.fiscal.exception.FiscalSaleAlreadyStampedException;
 import com.lifecontrol.api.fiscal.exception.FiscalSaleNotFoundException;
 import com.lifecontrol.api.fiscal.exception.FiscalSealNotConfiguredException;
@@ -208,6 +209,30 @@ public class FiscalDocumentStamper {
      */
     @Transactional
     public FiscalDocumentStamp stamp(UUID salesOrderId, String attemptKey) {
+        return stamp(salesOrderId, attemptKey, null);
+    }
+
+    /**
+     * Stamps one attempt of one sale, with the receiver the request states for a sale that names no customer.
+     *
+     * <p><b>Why the receiver travels through here and stops at the writer.</b> The document's receiver is the
+     * snapshot writer's fact ({@code S9}: it is the one place a live catalog is read and frozen), so this class only
+     * carries the request's receiver to it and states nothing of its own about it. The one thing it <b>does</b> keep
+     * is the order: the replay is answered before the draft is asked for, so a replayed attempt never consults the
+     * receiver — a document that already exists already states one, and restating it is the same defect as
+     * restamping it.</p>
+     *
+     * <p>What the writer does with it is the rule, not this class's: a stated receiver is <b>validated</b> always,
+     * <b>applied</b> only when the sale names no customer, and <b>refused</b> when it contradicts the sale's own.</p>
+     *
+     * @param salesOrderId the completed sale the document derives from
+     * @param attemptKey which stamp attempt this is
+     * @param receiver the receiver the request states: applied when the sale names no customer, validated and
+     *     required not to contradict it otherwise; {@code null} states none
+     * @return the stamped document and the bytes the provider returned
+     */
+    @Transactional
+    public FiscalDocumentStamp stamp(UUID salesOrderId, String attemptKey, FiscalReceiverRequest receiver) {
         var sale = salesOrderRepository
                 .findById(salesOrderId)
                 .orElseThrow(() -> new FiscalSaleNotFoundException(salesOrderId));
@@ -233,7 +258,7 @@ public class FiscalDocumentStamper {
         // The draft is the writer's, never a second set of its rules: a fresh key writes one and a replayed key
         // answers with the draft it wrote before, so this call is where S11's "the same attempt never stamps
         // twice" is enforced one state before the stamp itself.
-        var draft = snapshotWriter.createDraft(salesOrderId, key);
+        var draft = snapshotWriter.createDraft(salesOrderId, key, receiver);
         return stampDraft(sale, draft);
     }
 

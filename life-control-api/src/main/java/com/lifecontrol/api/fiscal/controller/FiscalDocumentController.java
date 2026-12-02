@@ -146,7 +146,8 @@ public class FiscalDocumentController {
      * independently of this response still has {@code GET /{id}/xml}, which reads the stored artefact. Neither is a
      * second source of truth: the table is insert-only, so both return the same bytes.</p>
      *
-     * @param request the sale to invoice and the attempt key that names the stamp
+     * @param request the sale to invoice, the attempt key that names the stamp, and the receiver a counter sale
+     *     states because the sale names no customer
      * @return {@code 201} with the document this call stamped, or {@code 200} with the one its attempt already had
      */
     @PostMapping
@@ -160,15 +161,23 @@ public class FiscalDocumentController {
                     + "each refused by name; a sale that already has a live stamped document under another attempt is "
                     + "a 409, because the authority cannot hold two UUIDs for one sale and neither would be the "
                     + "original. An absent or blank attempt key is a 400 naming the field, and a deployment without a "
-                    + "provider or without a sealer is a 503. An authority that failed to answer — unreachable, a non-2xx, "
-                    + "or an answer that cannot be read — is a 502 carrying one constant sentence and the correlation id "
-                    + "of the log line that holds the cause.")
+                    + "provider or without a sealer is a 503. A receiver this request states is always validated, and "
+                    + "it is applied only to a sale that names no customer — an existing customerId or the five inline "
+                    + "fiscal facts, never both and never a partial form; a sale that names a customer keeps it, and a "
+                    + "stated receiver that contradicts it is a 400 naming both identities."
+                    + "An authority that failed to answer — unreachable, a non-2xx, or an answer that cannot be read — "
+                    + "is a 502 carrying one constant sentence and the correlation id of the log line that holds the "
+                    + "cause.")
     @ApiResponses({
         @ApiResponse(responseCode = "201", description = "This call stamped the document and kept the artefact"),
         @ApiResponse(
                 responseCode = "200",
                 description = "The attempt already had a stamped document; nobody was called"),
-        @ApiResponse(responseCode = "400", description = "The attempt key is absent or blank"),
+        @ApiResponse(
+                responseCode = "400",
+                description = "The attempt key is absent or blank, or the receiver this request states is neither "
+                        + "of its two shapes, is a partial inline form, disagrees with the customer its RFC names, or "
+                        + "contradicts the customer the sale already names"),
         @ApiResponse(responseCode = "403", description = "The caller holds neither lc-admin nor lc-sales"),
         @ApiResponse(responseCode = "404", description = "No such sale in this company"),
         @ApiResponse(
@@ -181,7 +190,7 @@ public class FiscalDocumentController {
                 description = "The authority failed to answer: unreachable, a non-2xx, or an unreadable answer")
     })
     public ResponseEntity<FiscalDocumentStamp> issue(@Valid @RequestBody FiscalDocumentIssueRequest request) {
-        var stamp = stamper.stamp(request.salesOrderId(), request.attemptKey());
+        var stamp = stamper.stamp(request.salesOrderId(), request.attemptKey(), request.receiver());
 
         return stamp.stampedByThisAttempt()
                 ? ResponseEntity.status(HttpStatus.CREATED).body(stamp)

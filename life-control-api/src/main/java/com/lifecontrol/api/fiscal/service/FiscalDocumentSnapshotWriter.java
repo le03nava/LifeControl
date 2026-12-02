@@ -5,13 +5,18 @@ import com.lifecontrol.api.company.model.Company;
 import com.lifecontrol.api.company.repository.CompanyRepository;
 import com.lifecontrol.api.customer.model.Customer;
 import com.lifecontrol.api.customer.repository.CustomerRepository;
+import com.lifecontrol.api.customer.service.CustomerService;
 import com.lifecontrol.api.fiscal.FiscalPaymentMethod;
 import com.lifecontrol.api.fiscal.dto.FiscalDocumentDraft;
+import com.lifecontrol.api.fiscal.dto.FiscalReceiverRequest;
 import com.lifecontrol.api.fiscal.exception.FiscalAttemptConflictException;
 import com.lifecontrol.api.fiscal.exception.FiscalAttemptKeyRequiredException;
 import com.lifecontrol.api.fiscal.exception.FiscalIssuerProfileIncompleteException;
 import com.lifecontrol.api.fiscal.exception.FiscalLineKeyMissingException;
+import com.lifecontrol.api.fiscal.exception.FiscalReceiverContradictionException;
+import com.lifecontrol.api.fiscal.exception.FiscalReceiverDivergenceException;
 import com.lifecontrol.api.fiscal.exception.FiscalReceiverProfileIncompleteException;
+import com.lifecontrol.api.fiscal.exception.FiscalReceiverShapeInvalidException;
 import com.lifecontrol.api.fiscal.exception.FiscalSaleNotCompletedException;
 import com.lifecontrol.api.fiscal.exception.FiscalSaleNotFoundException;
 import com.lifecontrol.api.fiscal.exception.FiscalTaxFactorUnsupportedException;
@@ -35,6 +40,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -60,7 +66,10 @@ import org.springframework.util.StringUtils;
  *
  * <ul>
  *   <li>the <b>receiver</b> comes from the sale's customer — {@code receptor_rfc}, the customer's
- *       <b>legal</b> name, regime, fiscal postal code and default use of the voucher;</li>
+ *       <b>legal</b> name, regime, fiscal postal code and default use of the voucher — and a sale that names
+ *       none takes the receiver the <b>issue request</b> states ({@code S4} of
+ *       {@code odd/tasks/sale-receiver-at-issue.md}): an existing {@code customerId}, or the five inline fiscal
+ *       facts, which also leave behind the {@code customers} row the next sale reuses;</li>
  *   <li>the <b>issuer</b> comes from the company — {@code emisor_rfc}, its legal name, its regime, and
  *       {@code lugar_expedicion} from {@code companies.fiscal_zip_code} (S1 + S9, {@code L6}(b));</li>
  *   <li>the <b>money</b> is the sale's four parts and its currency, with {@code tax_withheld} at zero because
@@ -87,9 +96,11 @@ import org.springframework.util.StringUtils;
  * <p><b>The refusals, each by name and none of them a database error.</b> A sale that is not there (or is
  * another company's, which the policy makes the same answer), a sale that is not {@code COMPLETED}, a sale whose
  * document would be issued with the deferred payment method ({@code S13}), a receiver
- * that states no customer or an incomplete profile, an issuer that has not declared its regime, its place of
- * issue or its legal name, a product or unit with no authority key, a tax code with no mapping, a tax code
- * mapped to a quota, and a blank attempt key. Every one
+ * that states no customer and no receiver either, an incomplete profile, a receiver the request states in neither
+ * of its two shapes, in disagreement with the customer its RFC names, or in contradiction with the customer the sale
+ * already names, an issuer that has not declared its regime,
+ * its place of issue or its legal name, a product or unit with no authority key, a tax code with no mapping, a tax
+ * code mapped to a quota, and a blank attempt key. Every one
  * of them is raised <b>before the first write</b>, so a refused attempt leaves nothing behind — {@code S11}:
  * «a failure leaves no stamped row», and a draft it did not mean to write is the same defect one state
  * earlier.</p>
@@ -141,6 +152,7 @@ public class FiscalDocumentSnapshotWriter {
     private final SalesOrderRepository salesOrderRepository;
     private final SalesOrderItemRepository salesOrderItemRepository;
     private final CustomerRepository customerRepository;
+    private final CustomerService customerService;
     private final CompanyRepository companyRepository;
     private final ProductVariantRepository productVariantRepository;
     private final ProductRepository productRepository;
@@ -154,6 +166,7 @@ public class FiscalDocumentSnapshotWriter {
             SalesOrderRepository salesOrderRepository,
             SalesOrderItemRepository salesOrderItemRepository,
             CustomerRepository customerRepository,
+            CustomerService customerService,
             CompanyRepository companyRepository,
             ProductVariantRepository productVariantRepository,
             ProductRepository productRepository,
@@ -165,6 +178,7 @@ public class FiscalDocumentSnapshotWriter {
         this.salesOrderRepository = salesOrderRepository;
         this.salesOrderItemRepository = salesOrderItemRepository;
         this.customerRepository = customerRepository;
+        this.customerService = customerService;
         this.companyRepository = companyRepository;
         this.productVariantRepository = productVariantRepository;
         this.productRepository = productRepository;
@@ -188,8 +202,9 @@ public class FiscalDocumentSnapshotWriter {
      *     no-op
      * @throws FiscalSaleNotFoundException when the sale does not exist or belongs to another company
      * @throws FiscalSaleNotCompletedException when the sale has not reached {@code COMPLETED}
-     * @throws FiscalReceiverProfileIncompleteException when the sale names no customer, the customer's profile
-     *     is incomplete, or it has no RFC
+     * @throws FiscalReceiverProfileIncompleteException when the sale names no customer and the request states none
+     *     either, when the customer is not this company's, when the customer's profile is incomplete, or when it has
+     *     no RFC
      * @throws FiscalIssuerProfileIncompleteException when the company has not declared its regime, its place of
      *     issue or its legal name
      * @throws FiscalLineKeyMissingException when a product or a measure unit has no authority key
@@ -201,6 +216,39 @@ public class FiscalDocumentSnapshotWriter {
      */
     @Transactional
     public FiscalDocumentDraft createDraft(UUID salesOrderId, String attemptKey) {
+        return createDraft(salesOrderId, attemptKey, null);
+    }
+
+    /**
+     * Writes the {@code DRAFT} document for one attempt of one sale, with the receiver the request states when the
+     * sale states none of its own.
+     *
+     * <p><b>Why a {@code null} receiver is exactly the old behavior.</b> Every sale whose {@code customer_id} is
+     * set keeps using that customer, and a counter sale with no receiver keeps being refused by the same sentence
+     * it was refused with before («the sale names no customer»). {@code S4} adds an entrance to the fact the
+     * document already stores; it does not change the rule that reads it.</p>
+     *
+     * <p><b>What a stated receiver is, when the sale already names one.</b> It is validated and it must not
+     * contradict the sale's own: the document keeps stating the sale's customer either way, and a request that names
+     * another receiver is a 400 rather than an instruction that is silently not applied.</p>
+     *
+     * @param salesOrderId the completed sale the document derives from
+     * @param attemptKey which stamp attempt this is
+     * @param receiver the receiver the request states: applied when the sale names no customer, and otherwise
+     *     validated and required to be that same receiver; {@code null} means the request states none
+     * @return the document the attempt names and how many concepts it states
+     * @throws FiscalReceiverShapeInvalidException when the receiver states both shapes, neither, or a partial inline
+     *     form — a 400 naming the shape and the missing fact
+     * @throws FiscalReceiverContradictionException when the sale names a customer and the stated receiver is not that
+     *     same one — a 400 naming both identities
+     * @throws FiscalReceiverDivergenceException when the inline facts disagree with the customer row the same
+     *     company stores under that RFC — a 400 naming the facts that differ
+     * @throws com.lifecontrol.api.customer.exception.InvalidReceiverRegimenFiscalException or
+     *     {@code InvalidReceiverUsoCfdiException} when a newly created receiver states a code outside the
+     *     authority's vocabulary
+     */
+    @Transactional
+    public FiscalDocumentDraft createDraft(UUID salesOrderId, String attemptKey, FiscalReceiverRequest receiver) {
         var key = requireAttemptKey(salesOrderId, attemptKey);
         var sale = salesOrderRepository
                 .findById(salesOrderId)
@@ -224,11 +272,11 @@ public class FiscalDocumentSnapshotWriter {
         }
 
         var company = requireCompany(sale.getCompanyId());
-        var receiver = requireReceiver(sale);
+        var documentReceiver = requireReceiver(sale, receiver);
         requireIssuer(company);
         var lines = snapshotLines(sale);
 
-        var document = writeDocument(sale, company, receiver, key);
+        var document = writeDocument(sale, company, documentReceiver, key);
         writeLines(document, lines);
 
         logger.info(
@@ -303,25 +351,245 @@ public class FiscalDocumentSnapshotWriter {
     /**
      * The receiver as the document states it, or the refusal that names what is missing.
      *
+     * <p><b>A receiver the request states is always validated, never changes the sale's own, and must not
+     * contradict it.</b> {@code L7} of {@code odd/tasks/sale-receiver-at-issue.md} is "Sólo aplica a ventas sin
+     * cliente", and the three clauses are what that sentence means when it is applied instead of quoted:</p>
+     *
+     * <ul>
+     *   <li><b>always validated</b> — {@link #requireReceiverShape} runs first, whatever the sale says, so a body
+     *       that states both shapes, neither, or a partial inline form is a 400 whether the sale names a customer or
+     *       not. The shape is a rule about the request, not about the sale it happens to arrive with;</li>
+     *   <li><b>never changes it</b> — a sale that names a customer keeps stating that customer. The request's
+     *       receiver is applied only on the branch where the sale names nobody, which is why
+     *       {@code sales_orders.customer_id} is never written here either;</li>
+     *   <li><b>must not contradict it</b> — when the sale names a customer <b>and</b> the request states one, the two
+     *       have to be the same receiver ({@link #requireSameReceiver}). An echo of the sale's own receiver is
+     *       accepted, because that is what the sale screen sends; a different one is refused instead of being
+     *       silently outranked, because a stamp cannot be undone ({@code V108}) and a caller that asked for another
+     *       receiver would never learn the document stated a different one.</li>
+     * </ul>
+     *
+     * <p><b>The four refusals the sale path already had are kept whole.</b> A sale that names nobody, a customer of
+     * another company, an incomplete profile and a complete profile with no RFC each keep their own sentence, and the
+     * two profile refusals are the ones an inline receiver that matches a stored row also receives — one rule, one
+     * list of facts, whether the customer arrived by {@code customer_id} or by RFC.</p>
+     *
      * <p>{@link Customer#fiscalProfileComplete()} is the rule ({@code L8}(f) left it for exactly this call), and
      * the RFC is asked <b>in addition</b>: S2 keeps it optional in the profile and {@code V109} makes
      * {@code receptor_rfc} required on the document, so a complete profile without one is a customer a sale
      * cannot be invoiced for. The list of missing facts is only built when the predicate said no — the rule is
      * still the predicate's answer, and this method does not restate it.</p>
      */
-    private Customer requireReceiver(SalesOrder sale) {
-        var customerId = sale.getCustomerId();
-        if (customerId == null) {
-            throw new FiscalReceiverProfileIncompleteException(
-                    sale.getId(), "the sale names no customer (sales_orders.customer_id is null)");
+    private Customer requireReceiver(SalesOrder sale, FiscalReceiverRequest stated) {
+        if (stated != null) {
+            requireReceiverShape(sale, stated);
         }
 
-        var customer = customerRepository
+        var customerId = sale.getCustomerId();
+        if (customerId == null) {
+            if (stated == null) {
+                throw new FiscalReceiverProfileIncompleteException(
+                        sale.getId(), "the sale names no customer (sales_orders.customer_id is null)");
+            }
+            // The only branch where the request's receiver becomes the document's: a sale that names nobody.
+            return statedReceiver(sale, stated);
+        }
+
+        var receiver = requireCompleteReceiver(sale, customerOf(sale, customerId));
+        if (stated != null) {
+            requireSameReceiver(sale, receiver, stated);
+        }
+        return receiver;
+    }
+
+    /**
+     * The shape rule the request's own body has to obey, whatever the sale says.
+     *
+     * <p><b>Why it runs before the sale's customer is read.</b> It is a rule about the <b>request</b>: a body that
+     * states both forms cannot be applied even when the sale happens to name a customer, and a body that states a
+     * partial inline form is a half profile the caller has to correct. Leaving it to bean validation, which is where
+     * it would end up if this method only ran on the counter-sale branch, is also the wrong layer for the same reason
+     * this tree states its other shape rules here: every caller of the writer gets the rule, not only bodies that
+     * went through the binding layer.</p>
+     */
+    private static void requireReceiverShape(SalesOrder sale, FiscalReceiverRequest stated) {
+        if (stated.statesCustomer() && stated.statesAnyInlineFact()) {
+            throw FiscalReceiverShapeInvalidException.ofBothShapes(sale.getId());
+        }
+        if (stated.statesCustomer() || stated.statesInlineFacts()) {
+            return;
+        }
+        var missing = stated.missingInlineFacts();
+        // Nothing inline stated at all is not a partial form: the request stated neither shape, and the sentence
+        // an operator needs is the one that says so.
+        throw missing.size() == FiscalReceiverRequest.INLINE_FACTS.size()
+                ? FiscalReceiverShapeInvalidException.ofNoShape(sale.getId())
+                : FiscalReceiverShapeInvalidException.ofMissingFacts(sale.getId(), missing);
+    }
+
+    /** The customer a documented id names, or the refusal that says it is not a customer of this company. */
+    private Customer customerOf(SalesOrder sale, UUID customerId) {
+        return customerRepository
                 .findByCompanyIdAndId(sale.getCompanyId(), customerId)
                 .orElseThrow(() -> new FiscalReceiverProfileIncompleteException(
                         sale.getId(),
                         "customer " + customerId + " is not a customer of company " + sale.getCompanyId()));
+    }
 
+    /**
+     * Refuses a receiver the request states that is not the receiver the sale already names.
+     *
+     * <p><b>Why an echo is accepted and a contradiction is not.</b> The same receiver stated twice is one fact and
+     * the sale's own copy is what the document states, so a caller that sends back what it read from the sale keeps
+     * working — that is the request the sale screen makes. Two different receivers are not a precedence question the
+     * server can answer: the document states one of them, the authority witnesses it, and a stamp cannot be undone
+     * ({@code V108}), so adopting either side silently writes a fiscal fact nobody decided.</p>
+     *
+     * <p><b>Why the inline form compares RFCs case-insensitively and the {@code customerId} shape compares ids.</b>
+     * An id is an identity: only that row is the customer the sale names. The inline form carries no id, so the
+     * identity it can be held to is the taxpayer's — an RFC, whose case is a spelling — and the four facts a
+     * document states. The comparison of those four is {@link #differingFacts}, the same one the counter-sale path
+     * uses against a stored row, so "is this the same receiver?" has one answer in both places.</p>
+     */
+    private static void requireSameReceiver(SalesOrder sale, Customer receiver, FiscalReceiverRequest stated) {
+        if (stated.statesCustomer()) {
+            if (!receiver.getId().equals(stated.customerId())) {
+                throw FiscalReceiverContradictionException.ofAnotherCustomer(
+                        sale.getId(), receiver.getId(), receiver.getRfc(), stated.customerId());
+            }
+            return;
+        }
+
+        var statedRfc = normalizedRfc(stated.rfc());
+        var differing = differingFacts(receiver, stated);
+        if (!receiver.getRfc().equalsIgnoreCase(statedRfc) || !differing.isEmpty()) {
+            throw FiscalReceiverContradictionException.ofInlineFacts(
+                    sale.getId(), receiver.getId(), receiver.getRfc(), statedRfc, differing);
+        }
+    }
+
+    /**
+     * The receiver an issue request states for a sale that names none, resolved to the customer the document will
+     * state.
+     *
+     * <p>Reached only after {@link #requireReceiverShape} accepted the body, so this method resolves a shape that is
+     * already known to be one of the two and complete.</p>
+     */
+    private Customer statedReceiver(SalesOrder sale, FiscalReceiverRequest stated) {
+        if (stated.statesCustomer()) {
+            return requireCompleteReceiver(sale, customerOf(sale, stated.customerId()));
+        }
+        return inlineReceiver(sale, stated);
+    }
+
+    /**
+     * The customer an inline receiver resolves to: the row this company already stores under that RFC, or the row
+     * created for the sale that comes next.
+     *
+     * <p><b>Why the lookup is by {@code (company, RFC)}.</b> An RFC identifies a taxpayer, so two rows with one RFC
+     * are one receiver stated twice. Reusing the stored row is what makes the second ticket of the same walk-in
+     * customer cost nothing, and it is also the only way this tree avoids duplicating an operator's customer the day
+     * they typed the same receiver into the form. The lookup is <b>scoped</b> by company and never unscoped, like
+     * every other read of this repository: a foreign company's customer is not a receiver this sale can state.</p>
+     *
+     * <p><b>Why the profile is asked before the divergence.</b> A stored row that cannot be a receiver at all is
+     * refused for <b>that</b> reason, naming the facts it is missing — the same sentence the {@code customer_id} path
+     * gives, because it is the same question. Comparing facts with a row that is not a receiver would pick one of
+     * two refusals arbitrarily.</p>
+     *
+     * <p><b>Why the disagreement is refused instead of preferred.</b> See
+     * {@link FiscalReceiverDivergenceException}: the two statements are about one receiver and this code cannot tell
+     * which one is newer, so a stamped document must not silently adopt either.</p>
+     *
+     * <p><b>What creating the row means, and what it does not.</b> The row is for the <b>next</b> sale:
+     * {@code sales_orders.customer_id} is never written here, because a {@code COMPLETED} sale is terminal
+     * ({@code SalesOrderService.java:343}) and the document already carries the snapshot ({@code V109}). The write
+     * joins this transaction, so a refusal later in the same attempt leaves no half-created customer either.</p>
+     */
+    private Customer inlineReceiver(SalesOrder sale, FiscalReceiverRequest stated) {
+        // An RFC identifies a taxpayer, and `customers.rfc` is stored as typed by the customer endpoint, so the same
+        // taxpayer typed in another case would resolve to no row and be created a second time — the duplicate this
+        // lookup exists to prevent. This path therefore normalises the stated RFC to upper case for BOTH the lookup
+        // and the row it creates, and asks the repository case-insensitively, so a row an operator typed in lower
+        // case is found as well. The customer endpoint keeps storing as typed: there the operator owns the spelling
+        // of a row they typed, and rewriting it would be a correction nobody asked for.
+        var rfc = normalizedRfc(stated.rfc());
+        var stored =
+                customerRepository.findByCompanyIdAndRfcIgnoringCaseOrderByCreatedAtAscIdAsc(sale.getCompanyId(), rfc);
+        if (stored.isEmpty()) {
+            logger.info("Fiscal inline receiver created: company={}, rfc={}", sale.getCompanyId(), rfc);
+            return customerService.createInlineReceiver(
+                    sale.getCompanyId(),
+                    rfc,
+                    stated.legalName(),
+                    stated.regimenFiscal(),
+                    stated.fiscalZipCode(),
+                    stated.defaultUsoCfdi());
+        }
+
+        var receiver = requireCompleteReceiver(sale, stored.get(0));
+        requireSameFacts(sale, receiver, stated);
+        return receiver;
+    }
+
+    /**
+     * Refuses an inline receiver whose facts disagree with the stored customer's, naming each fact that does.
+     *
+     * <p>The four compared are the ones the inline form states besides the RFC — the RFC is the key both sides
+     * already agree on, or the lookup would not have found the row. {@code Objects.equals} and not a trimmed
+     * comparison: a stored value and a stated value that differ by a space are two different fiscal names, and
+     * normalizing one side here would hide exactly the typo the refusal exists to surface.</p>
+     */
+    private static void requireSameFacts(SalesOrder sale, Customer stored, FiscalReceiverRequest stated) {
+        var differing = differingFacts(stored, stated);
+        if (!differing.isEmpty()) {
+            throw new FiscalReceiverDivergenceException(sale.getId(), stored.getId(), stored.getRfc(), differing);
+        }
+    }
+
+    /**
+     * The four inline facts that disagree with a customer's, in the order {@code FiscalReceiverRequest} declares
+     * them.
+     *
+     * <p><b>One comparison and not two.</b> The counter-sale path compares the request's facts with the row its RFC
+     * found, and the path where the sale already names a customer compares them with that customer. It is the same
+     * question about the same four facts, so it is one function: a second implementation would be free to compare
+     * three of them, or to normalize a side the other one does not.</p>
+     */
+    private static List<String> differingFacts(Customer stored, FiscalReceiverRequest stated) {
+        List<String> differing = new ArrayList<>();
+        if (!Objects.equals(stored.getLegalName(), stated.legalName())) {
+            differing.add("legalName");
+        }
+        if (!Objects.equals(stored.getRegimenFiscal(), stated.regimenFiscal())) {
+            differing.add("regimenFiscal");
+        }
+        if (!Objects.equals(stored.getFiscalZipCode(), stated.fiscalZipCode())) {
+            differing.add("fiscalZipCode");
+        }
+        if (!Objects.equals(stored.getDefaultUsoCfdi(), stated.defaultUsoCfdi())) {
+            differing.add("defaultUsoCfdi");
+        }
+        return differing;
+    }
+
+    /**
+     * An RFC as this path compares and stores it: one taxpayer has one spelling, so case is normalized away and
+     * never treated as a second receiver.
+     */
+    private static String normalizedRfc(String rfc) {
+        return rfc.trim().toUpperCase(Locale.ROOT);
+    }
+
+    /**
+     * The two issue-time checks no receiver passes without: a complete fiscal profile, and an RFC the document can
+     * state.
+     *
+     * <p>Shared by both paths on purpose — the sale's own customer and the one an inline receiver resolves to — so
+     * "the profile is complete and has an RFC" is one rule with one list of missing facts, whoever the customer
+     * arrived as.</p>
+     */
+    private static Customer requireCompleteReceiver(SalesOrder sale, Customer customer) {
         if (!customer.fiscalProfileComplete()) {
             throw FiscalReceiverProfileIncompleteException.ofMissingFacts(sale.getId(), missingProfileFacts(customer));
         }

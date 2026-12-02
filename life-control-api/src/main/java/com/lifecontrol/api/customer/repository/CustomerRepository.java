@@ -41,6 +41,37 @@ public interface CustomerRepository extends JpaRepository<Customer, UUID> {
     /** The company's customers of one sales channel, which is the shape a fixture finds-or-creates by. */
     List<Customer> findByCompanyIdAndSalesChannel(UUID companyId, String salesChannel);
 
+    /**
+     * The customers of one company carrying one RFC, oldest first — how an inline receiver finds the row it reuses
+     * instead of duplicating an operator's customer.
+     *
+     * <p><b>Why the comparison ignores case.</b> An RFC identifies a <b>taxpayer</b>, and case is a spelling: the
+     * customer endpoint stores {@code customers.rfc} as typed, so a row an operator typed in lower case and a
+     * request that states the same taxpayer in upper case are one receiver. Matching exactly would create the second
+     * row this lookup exists to prevent, which is the defect it was written for, one case away. The stated side is
+     * normalized to upper case by the caller (the fiscal writer), so both sides meet on one spelling.</p>
+     *
+     * <p><b>Why a list and not an {@code Optional}.</b> {@code customers.rfc} is nullable and carries <b>no</b>
+     * unique index — {@code V1__baseline_schema.sql:381-395} made it an identifier and nothing more, and no later
+     * migration narrowed it — so two rows of one company with the same RFC are a state the schema admits. An
+     * {@code Optional} would turn that state into a {@code 500} from Spring Data instead of a fact the caller
+     * handles, and the caller has something better to do with it: the oldest row is the one the RFC resolved to,
+     * deterministically, and a disagreement with it is refused by name rather than resolved by guessing.</p>
+     *
+     * <p><b>Why the order is stated here and not at the call site.</b> "Which row is the receiver" is part of the
+     * answer only because duplicates are legal; leaving the order to whichever query the planner chose would make
+     * the document's receiver depend on physical row order, which is the kind of non-determinism a stamped document
+     * must never have.</p>
+     */
+    @Query("""
+        SELECT c FROM Customer c
+        WHERE c.companyId = :companyId
+          AND UPPER(c.rfc) = :rfc
+        ORDER BY c.createdAt ASC, c.id ASC
+        """)
+    List<Customer> findByCompanyIdAndRfcIgnoringCaseOrderByCreatedAtAscIdAsc(
+            @Param("companyId") UUID companyId, @Param("rfc") String rfc);
+
     /** The company's enabled customers, narrowed by name or email: the search the endpoint serves. */
     @Query("""
         SELECT c FROM Customer c

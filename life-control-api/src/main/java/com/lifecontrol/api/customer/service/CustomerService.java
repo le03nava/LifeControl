@@ -52,6 +52,19 @@ public class CustomerService {
 
     private static final Logger logger = LoggerFactory.getLogger(CustomerService.class);
 
+    /**
+     * The sales channel an issue-time receiver is stored with.
+     *
+     * <p><b>This is a stated limit and not a business rule.</b> {@code TODOS} is the <b>only</b>
+     * {@code sales_channel} value this tree seeds — {@code V3__seed_reference_data.sql:404}, the "Cliente General"
+     * row {@code V105} later deleted — and <b>no code validates that vocabulary</b>: the column is a free
+     * {@code VARCHAR(50)}, the endpoint takes whatever a caller states, and there is no catalog table behind it. A
+     * receiver created from an inline fiscal fact set therefore has no channel an operator chose, and copying a
+     * plausible-looking one from somewhere else would assert a segmentation nobody made. The day a vocabulary exists,
+     * that migration is what this constant reads instead.</p>
+     */
+    private static final String GENERAL_SALES_CHANNEL = "TODOS";
+
     private final CustomerRepository customerRepository;
 
     public CustomerService(CustomerRepository customerRepository) {
@@ -107,10 +120,104 @@ public class CustomerService {
                 .defaultUsoCfdi(resolveDefaultUsoCfdi(request.defaultUsoCfdi()))
                 .build();
 
-        var saved = customerRepository.save(customer);
+        var saved = saveNewCustomer(customer);
         logger.info("Customer created: id={}, name={}", saved.getId(), saved.getName());
 
         return toResponse(saved);
+    }
+
+    /**
+     * Persists a <b>new</b> customer and answers the row itself, which is what a caller that is not the customer
+     * endpoint needs.
+     *
+     * <p><b>Why this is a method and not a copy.</b> A customer is written from two entrances now: the endpoint
+     * ({@link #createCustomer(CustomerRequest)}) and the fiscal issue, where an inline receiver becomes the row the
+     * <b>next</b> sale reuses — the half a {@code COMPLETED} sale cannot state, because its {@code customer_id} is
+     * already terminal ({@code odd/tasks/sale-receiver-at-issue.md}, {@code L7}). Both write the same table with the
+     * same shape, so they share the one write; a second {@code save} would be a second place that could start
+     * normalizing, logging or validating differently.</p>
+     *
+     * <p>It answers the entity and not a response, because the fiscal writer needs the row it just wrote in order to
+     * state its five facts on the document.</p>
+     *
+     * @param customer a customer already built, with the company stated by its caller
+     * @return the persisted row, with its generated id and audit columns
+     */
+    @Transactional
+    public Customer saveNewCustomer(Customer customer) {
+        return customerRepository.save(customer);
+    }
+
+    /**
+     * The customer an issue request states <b>inline</b>, created so the next sale can name it.
+     *
+     * <p><b>Why the fiscal writer creates a customer at all.</b> {@code L7} of
+     * {@code odd/tasks/sale-receiver-at-issue.md} is exactly this: "Se crea el cliente también". The document carries
+     * its own snapshot ({@code V109}), so the row is not needed for <b>this</b> invoice — it is needed for the next
+     * one, because a {@code COMPLETED} sale is terminal and its {@code customer_id} can never be written
+     * ({@code SalesOrderService.java:343}). Without the row the operator would retype the same five facts for every
+     * ticket of the same walk-in customer.</p>
+     *
+     * <p><b>What is copied and what is not.</b> The five facts a document states, and nothing else: no email, no
+     * phone, no postal address. {@code name} is the <b>legal</b> name because the trade name of a receiver nobody
+     * typed does not exist — {@code CustomerRequest} keeps the two columns apart for a customer an operator knows,
+     * and inventing a second spelling here would be the same value stated twice. The two authority vocabularies are
+     * resolved through the same methods the endpoint uses, so an unknown code is the same 400 naming the field
+     * rather than a constraint violation from {@code ck_customers_regimen_fiscal}.</p>
+     *
+     * <p><b>Why the company is a parameter.</b> It is the <b>sale's</b> company, and the sale was read under the
+     * caller's tenant — the policy hides another company's sale exactly like one that does not exist — so the two
+     * can never disagree. Reading the claim again here would be a second answer to the same question, and
+     * {@code TenantScope} is the endpoint's source, not this one's.</p>
+     *
+     * <p><b>What the row is not.</b> It is a complete fiscal profile by construction, so the customer is invoiceable
+     * from the moment it exists; it is enabled, because a receiver a document just stated is not a deleted customer;
+     * and it carries {@link #GENERAL_SALES_CHANNEL}, the only channel this tree can justify for it.</p>
+     *
+     * <p><b>The RFC arrives normalised, and that is not a second spelling of the same value.</b> The fiscal writer
+     * upper-cases the RFC it was given before it looks one up, because an RFC identifies a taxpayer and two rows for
+     * one taxpayer is the duplicate that lookup exists to prevent — so it hands the same value here and the row this
+     * method writes carries it. {@link #createCustomer(CustomerRequest)} keeps storing {@code rfc} exactly as typed:
+     * there the operator owns the spelling of a row they typed, and rewriting it would be a correction nobody asked
+     * for.</p>
+     *
+     * @param companyId the sale's company, which is the row's tenant
+     * @param rfc the receiver's RFC, upper-cased by the caller so one taxpayer is one row
+     * @param legalName the receiver's legal name, stored as both {@code legal_name} and, for want of a trade name,
+     *     {@code name}
+     * @param regimenFiscal a {@code c_RegimenFiscal} code, or an unknown one that is refused by name
+     * @param fiscalZipCode five digits, already validated as a shape by the request
+     * @param defaultUsoCfdi a {@code c_UsoCFDI} code, or an unknown one that is refused by name
+     * @return the row the next sale can name
+     */
+    @Transactional
+    public Customer createInlineReceiver(
+            UUID companyId,
+            String rfc,
+            String legalName,
+            String regimenFiscal,
+            String fiscalZipCode,
+            String defaultUsoCfdi) {
+        logger.info("Creating customer from an inline fiscal receiver: rfc={}, company={}", rfc, companyId);
+
+        var customer = Customer.builder()
+                // Stamped from the sale and never from the request: an inline receiver states no company, and the
+                // sale's is the tenant the row belongs to.
+                .companyId(companyId)
+                .name(legalName)
+                .rfc(rfc)
+                .legalName(legalName)
+                .regimenFiscal(resolveRegimenFiscal(regimenFiscal))
+                .fiscalZipCode(fiscalZipCode)
+                .defaultUsoCfdi(resolveDefaultUsoCfdi(defaultUsoCfdi))
+                .salesChannel(GENERAL_SALES_CHANNEL)
+                .enabled(true)
+                .build();
+
+        var saved = saveNewCustomer(customer);
+        logger.info("Customer created from an inline fiscal receiver: id={}, rfc={}", saved.getId(), saved.getRfc());
+
+        return saved;
     }
 
     @Transactional
