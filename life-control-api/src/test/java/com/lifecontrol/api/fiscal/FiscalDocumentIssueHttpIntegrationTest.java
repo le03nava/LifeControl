@@ -1,6 +1,7 @@
 package com.lifecontrol.api.fiscal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -226,8 +227,216 @@ class FiscalDocumentIssueHttpIntegrationTest extends AbstractPostgresIntegration
     }
 
     // ──────────────────────────────────────
+    // S1/S4 — the receiver at issue
+    // ──────────────────────────────────────
+
+    @Test
+    @DisplayName("S1/S4: a counter sale issued with no receiver at all is still the 409 that names the missing "
+            + "receiver")
+    void aCounterSaleWithNoReceiverIsStill409() throws Exception {
+        var counterSale = seed.aCounterSale();
+
+        mockMvc.perform(post(ISSUE_URL)
+                        .with(token(seed.company()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload(counterSale, ATTEMPT)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath(
+                        "$.message", containsString("the sale names no customer (sales_orders.customer_id is null)")));
+
+        assertThat(documentsOfTheCompany())
+                .as("a refusal the request cannot fix is still refused before the first write")
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("S4: a sale that names a customer and is issued stating that same customer answers 201, and the "
+            + "document states it — the echo the sale screen sends")
+    void aSaleIssuedStatingItsOwnCustomerIsStampedWithIt() throws Exception {
+        mockMvc.perform(post(ISSUE_URL)
+                        .with(token(seed.company()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadWithReceiver(
+                                seed.sale(), ATTEMPT, "{\"customerId\":\"" + seed.customer() + "\"}")))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("STAMPED"));
+
+        var document = jdbc.queryForMap(
+                "SELECT * FROM fiscal_document WHERE company_id = ? AND source_id = ?", seed.company(), seed.sale());
+        assertThat(document.get("receptor_rfc")).isEqualTo(FiscalDocumentSeed.RECEIVER_RFC);
+        assertThat(document.get("receptor_name")).isEqualTo(FiscalDocumentSeed.RECEIVER_NAME);
+        assertThat(jdbc.queryForObject("SELECT customer_id FROM sales_orders WHERE id = ?", UUID.class, seed.sale()))
+                .as("the sale keeps the customer it named")
+                .isEqualTo(seed.customer());
+    }
+
+    @Test
+    @DisplayName("S4: a sale that names one customer and is issued stating another is a 400 naming both, and no "
+            + "document is written")
+    void aRequestThatContradictsTheSalesOwnCustomerIs400() throws Exception {
+        var other = seed.anotherCustomer("OTR030303CD4", "Fiscal Issue Other Receiver SA de CV");
+
+        mockMvc.perform(post(ISSUE_URL)
+                        .with(token(seed.company()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadWithReceiver(seed.sale(), ATTEMPT, "{\"customerId\":\"" + other + "\"}")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message", containsString("contradicts")))
+                .andExpect(jsonPath("$.message", containsString(seed.customer().toString())))
+                .andExpect(jsonPath("$.message", containsString(other.toString())));
+
+        assertThat(documentsOfTheCompany())
+                .as("a stated receiver the sale contradicts stamps nothing")
+                .isZero();
+        assertThat(jdbc.queryForObject("SELECT customer_id FROM sales_orders WHERE id = ?", UUID.class, seed.sale()))
+                .as("and the sale's own customer is untouched")
+                .isEqualTo(seed.customer());
+    }
+
+    @Test
+    @DisplayName("S4: an inline receiver that disagrees with the stored row of the same RFC is a 400 naming the "
+            + "fact that differs, and no document is written")
+    void anInlineReceiverThatDisagreesWithTheStoredRowIs400() throws Exception {
+        var receiver = "{\"rfc\":\"" + FiscalDocumentSeed.RECEIVER_RFC + "\",\"legalName\":\""
+                + "Fiscal Issue Stated Name SA de CV" + "\",\"regimenFiscal\":\""
+                + FiscalDocumentSeed.RECEIVER_REGIME + "\",\"fiscalZipCode\":\""
+                + FiscalDocumentSeed.RECEIVER_ZIP + "\",\"defaultUsoCfdi\":\""
+                + FiscalDocumentSeed.RECEIVER_USE + "\"}";
+
+        mockMvc.perform(post(ISSUE_URL)
+                        .with(token(seed.company()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadWithReceiver(seed.aCounterSale(), ATTEMPT, receiver)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message", containsString("legalName")));
+
+        assertThat(documentsOfTheCompany()).isZero();
+        assertThat(jdbc.queryForObject(
+                        "SELECT count(*) FROM customers WHERE company_id = ? AND rfc = ?",
+                        Long.class,
+                        seed.company(),
+                        FiscalDocumentSeed.RECEIVER_RFC))
+                .as("and the stored row is never rewritten by an issue")
+                .isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("S4: a counter sale issued with an inline receiver is stamped, its draft states that receiver "
+            + "and the customer row exists for the next sale")
+    void aCounterSaleWithAnInlineReceiverIsStampedAndCreatesTheCustomer() throws Exception {
+        var counterSale = seed.aCounterSale();
+
+        mockMvc.perform(post(ISSUE_URL)
+                        .with(token(seed.company()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadWithReceiver(counterSale, ATTEMPT, INLINE_RECEIVER)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("STAMPED"));
+
+        var document = jdbc.queryForMap(
+                "SELECT * FROM fiscal_document WHERE company_id = ? AND source_id = ?", seed.company(), counterSale);
+        assertThat(document.get("receptor_rfc")).isEqualTo(INLINE_RFC);
+        assertThat(document.get("receptor_name")).isEqualTo(INLINE_NAME);
+        assertThat(document.get("receptor_regimen")).isEqualTo(FiscalDocumentSeed.RECEIVER_REGIME);
+        assertThat(document.get("receptor_zip_code")).isEqualTo(FiscalDocumentSeed.RECEIVER_ZIP);
+        assertThat(document.get("receptor_uso_cfdi")).isEqualTo(FiscalDocumentSeed.RECEIVER_USE);
+
+        assertThat(jdbc.queryForObject(
+                        "SELECT count(*) FROM customers WHERE company_id = ? AND rfc = ?",
+                        Long.class,
+                        seed.company(),
+                        INLINE_RFC))
+                .as("the next sale finds the receiver as a customer")
+                .isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT customer_id FROM sales_orders WHERE id = ?", UUID.class, counterSale))
+                .as("and the sale keeps stating nobody: a completed sale is terminal")
+                .isNull();
+    }
+
+    @Test
+    @DisplayName("S4: a receiver that states both shapes is a 400 that writes nothing")
+    void aReceiverStatingBothShapesIs400() throws Exception {
+        var counterSale = seed.aCounterSale();
+        var receiver = "{\"customerId\":\"" + seed.customer() + "\"," + INLINE_FACTS + "}";
+
+        mockMvc.perform(post(ISSUE_URL)
+                        .with(token(seed.company()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadWithReceiver(counterSale, ATTEMPT, receiver)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message", containsString("customerId")))
+                .andExpect(jsonPath("$.message", containsString("inline")));
+
+        assertThat(documentsOfTheCompany())
+                .as("a refused shape is refused before the first write")
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("S4: a receiver that states neither shape is a 400 that names it")
+    void aReceiverStatingNeitherShapeIs400() throws Exception {
+        var counterSale = seed.aCounterSale();
+
+        mockMvc.perform(post(ISSUE_URL)
+                        .with(token(seed.company()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadWithReceiver(counterSale, ATTEMPT, "{}")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message", containsString("neither")));
+
+        assertThat(documentsOfTheCompany()).isZero();
+    }
+
+    @Test
+    @DisplayName("S4: a receiver that states part of the inline facts is a 400 naming the fact it omits")
+    void aReceiverStatingPartOfTheInlineFactsIs400NamingTheMissingOne() throws Exception {
+        var counterSale = seed.aCounterSale();
+        var receiver = "{\"rfc\":\"" + INLINE_RFC + "\",\"legalName\":\"" + INLINE_NAME
+                + "\",\"regimenFiscal\":\"" + FiscalDocumentSeed.RECEIVER_REGIME + "\",\"fiscalZipCode\":\""
+                + FiscalDocumentSeed.RECEIVER_ZIP + "\"}";
+
+        mockMvc.perform(post(ISSUE_URL)
+                        .with(token(seed.company()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payloadWithReceiver(counterSale, ATTEMPT, receiver)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message", containsString("defaultUsoCfdi")));
+
+        assertThat(documentsOfTheCompany()).isZero();
+        assertThat(jdbc.queryForObject(
+                        "SELECT count(*) FROM customers WHERE company_id = ? AND rfc = ?",
+                        Long.class,
+                        seed.company(),
+                        INLINE_RFC))
+                .isZero();
+    }
+
+    // ──────────────────────────────────────
     // the fixtures
     // ──────────────────────────────────────
+
+    /** The inline shape, as the JSON a caller states: the five facts and no {@code customerId}. */
+    private static final String INLINE_RFC = "INL020202AB3";
+
+    private static final String INLINE_NAME = "Fiscal Issue Inline Receiver SA de CV";
+
+    private static final String INLINE_FACTS = "\"rfc\":\"" + INLINE_RFC + "\",\"legalName\":\"" + INLINE_NAME
+            + "\",\"regimenFiscal\":\"" + FiscalDocumentSeed.RECEIVER_REGIME + "\",\"fiscalZipCode\":\""
+            + FiscalDocumentSeed.RECEIVER_ZIP + "\",\"defaultUsoCfdi\":\"" + FiscalDocumentSeed.RECEIVER_USE
+            + "\"";
+
+    private static final String INLINE_RECEIVER = "{" + INLINE_FACTS + "}";
+
+    /** How many documents this company has, which is what "wrote nothing" is measured by. */
+    private long documentsOfTheCompany() {
+        return jdbc.queryForObject(
+                "SELECT count(*) FROM fiscal_document WHERE company_id = ?", Long.class, seed.company());
+    }
+
+    private static String payloadWithReceiver(UUID salesOrderId, String attemptKey, String receiver) {
+        return "{\"salesOrderId\":\"" + salesOrderId + "\",\"attemptKey\":\"" + attemptKey + "\",\"receiver\":"
+                + receiver + "}";
+    }
 
     private static String payload(UUID salesOrderId, String attemptKey) {
         return "{\"salesOrderId\":\"" + salesOrderId + "\",\"attemptKey\":\"" + attemptKey + "\"}";
