@@ -24,6 +24,13 @@ import java.util.UUID;
  *     seeded {@code 'Cliente General'} — a receiver nobody chose. A document that has one still answers the id
  *     it was given; the name is the client's to read, and it is <b>absent</b> rather than invented when the id
  *     is null
+ * @param claimToken the credential the printed ticket carries, so the customer can claim this sale without a
+ *     session (S5, {@code odd/tasks/sale-receiver-at-issue.md} T4a). 43 characters of base64url, generated when
+ *     the sale was created and never derived from anything the ticket prints. <b>It is a bearer credential</b>: a
+ *     caller that can read a sale with {@code lc-sales} can read it, which is the same set that already prints
+ *     the ticket, and holding it is what the unauthenticated claim will accept as authority (T4b). {@code null}
+ *     is a sale created before the column existed — and therefore not claimable online — and not a value a client
+ *     may substitute
  * @param subtotal the document's own part (decision 3): Σ of the lines' subtotals, at the four decimals the
  *     column carries
  * @param discountTotal Σ of the lines' discounts — the same money the line table shows, at the document's
@@ -47,6 +54,7 @@ public record SalesOrderResponse(
         UUID id,
         String orderNumber,
         UUID customerId,
+        String claimToken,
         UUID companyStoreId,
         UUID shiftId,
         String userId,

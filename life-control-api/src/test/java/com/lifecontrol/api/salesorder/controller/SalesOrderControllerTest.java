@@ -60,6 +60,13 @@ import tools.jackson.databind.json.JsonMapper;
 @DisplayName("SalesOrderController Tests")
 class SalesOrderControllerTest {
 
+    /**
+     * A canned token of the width {@code V116} states (43 characters of base64url). The generator's own shape is
+     * proved against a database by {@code SalesOrderIntegrationTest}'s claim-token cases; this slice only maps a
+     * response, so a constant is the honest fixture.
+     */
+    private static final String TEST_CLAIM_TOKEN = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
     private MockMvc mockMvc;
     private ObjectMapper objectMapper;
 
@@ -121,6 +128,9 @@ class SalesOrderControllerTest {
                 testOrderId,
                 "SO-20260610-00001",
                 testCustomerId,
+                // 43 characters, the width `V116` states: this slice is a canned response, so the token is a
+                // constant and the generator's own shape is proved against a database by the integration suite.
+                TEST_CLAIM_TOKEN,
                 UUID.randomUUID(),
                 UUID.randomUUID(),
                 "user123",
@@ -234,6 +244,7 @@ class SalesOrderControllerTest {
                     testOrderId,
                     "SO-20260610-00001",
                     testOrderResponse.customerId(),
+                    testOrderResponse.claimToken(),
                     testOrderResponse.companyStoreId(),
                     testOrderResponse.shiftId(),
                     "user123",
@@ -441,6 +452,7 @@ class SalesOrderControllerTest {
                     testOrderId,
                     "SO-20260610-00001",
                     testOrderResponse.customerId(),
+                    testOrderResponse.claimToken(),
                     testOrderResponse.companyStoreId(),
                     testOrderResponse.shiftId(),
                     "user123",
@@ -514,6 +526,7 @@ class SalesOrderControllerTest {
                     testOrderId,
                     "SO-20260610-00001",
                     testOrderResponse.customerId(),
+                    testOrderResponse.claimToken(),
                     testOrderResponse.companyStoreId(),
                     testOrderResponse.shiftId(),
                     "user123",
@@ -557,6 +570,7 @@ class SalesOrderControllerTest {
                     testOrderId,
                     "SO-20260610-00001",
                     testOrderResponse.customerId(),
+                    testOrderResponse.claimToken(),
                     testOrderResponse.companyStoreId(),
                     testOrderResponse.shiftId(),
                     "user123",

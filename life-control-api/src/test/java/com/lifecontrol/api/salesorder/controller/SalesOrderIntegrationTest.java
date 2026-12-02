@@ -1,6 +1,7 @@
 package com.lifecontrol.api.salesorder.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -89,6 +90,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -2494,7 +2496,17 @@ class SalesOrderIntegrationTest extends AbstractPostgresIntegrationTest {
 
     /** The document as the read endpoint answers it — the other side of the write paths this suite usually reads. */
     private JsonNode orderResponseOf(UUID orderId) throws Exception {
-        var body = mockMvc.perform(get("/api/sales-orders/{id}", orderId).with(scopedSalesJwt()))
+        return orderResponseOf(orderId, scopedSalesJwt());
+    }
+
+    /**
+     * The same read, made by the principal a case names.
+     *
+     * <p>Split out for the case that proves the claim token's key is scoped: a document of another company is read by
+     * that company's principal, so this class's own token would be the wrong caller for it.</p>
+     */
+    private JsonNode orderResponseOf(UUID orderId, RequestPostProcessor principal) throws Exception {
+        var body = mockMvc.perform(get("/api/sales-orders/{id}", orderId).with(principal))
                 .andExpect(status().isOk())
                 .andReturn()
                 .getResponse()
@@ -5743,6 +5755,385 @@ class SalesOrderIntegrationTest extends AbstractPostgresIntegrationTest {
         private record OtherStore(UUID storeId, UUID salesLocationId) {}
     }
 
+    // ─── 5.x The ticket's claim token (T4a of odd/tasks/sale-receiver-at-issue.md) ───
+
+    /**
+     * {@code sales_orders.claim_token} (T4a, S5): the value a ticket prints so the customer can claim the sale
+     * without a session.
+     *
+     * <p><b>What is asserted here and what is not.</b> The nine cases below state the column's whole contract as
+     * a caller can observe it: a created sale answers a 43-character token, two sales of one company answer
+     * unrelated ones, the database refuses the same token twice in one company <b>by the index's own name</b> and
+     * leaves the row as it was, two sales of one company may both hold no token and both stay readable, the same
+     * token in two different companies is stored by both because the key is scoped and not global, a row with no
+     * token — every sale that exists before this unit — is still readable, the token is not derivable from what the
+     * ticket prints, a request that states {@code claimToken} is a {@code 400} that writes nothing while a created
+     * sale answers a token of its own, and the token survives both a header rewrite and a charge. Nothing here reads
+     * the Java helper's internals: the token is a value the API answers, and the encoding is proved by matching it
+     * against the alphabet the column's width implies.</p>
+     *
+     * <p><b>Why the second case reaches the database directly.</b> No endpoint accepts a token, by design: it is
+     * generated and never stated, so the only way a duplicate can occur is a second row carrying one, and the
+     * refusal to prove is PostgreSQL's. The fixture therefore writes the token it read from a real sale onto
+     * another real sale of the same company, inside the tenant's own boundary, and the index answers.</p>
+     */
+    @Nested
+    @DisplayName("5.x The ticket's claim token")
+    class ClaimTokenTests {
+
+        @Test
+        @DisplayName("a created sale answers a 43-character base64url token")
+        void createdSaleAnswersAToken() throws Exception {
+            var created = createSaleThroughTheApi();
+
+            var token = created.path("claimToken");
+            assertThat(token.isMissingNode() || token.isNull())
+                    .as("the created sale answers the token the ticket prints")
+                    .isFalse();
+            assertThat(token.asText())
+                    .as("32 random bytes in base64url without padding is exactly 43 characters")
+                    .hasSize(43)
+                    .matches("^[A-Za-z0-9_-]{43}$");
+        }
+
+        @Test
+        @DisplayName("two sales of one company answer different tokens")
+        void twoSalesOfOneCompanyAnswerDifferentTokens() throws Exception {
+            var first = createSaleThroughTheApi();
+            var second = createSaleThroughTheApi();
+
+            assertThat(first.path("claimToken").asText())
+                    .as("a token that repeats inside a company would let one ticket claim the other's sale")
+                    .isNotEqualTo(second.path("claimToken").asText());
+        }
+
+        @Test
+        @DisplayName("the database refuses the same token twice in one company, and the row is not overwritten")
+        void theSameTokenTwiceInOneCompanyIsRefused() throws Exception {
+            var firstToken = createSaleThroughTheApi().path("claimToken").asText();
+            var second = createSaleThroughTheApi();
+            var secondId = UUID.fromString(second.path("id").asText());
+            var secondToken = second.path("claimToken").asText();
+
+            assertThatThrownBy(() -> inTransaction(() -> jdbcTemplate.update(
+                            "UPDATE sales_orders SET claim_token = ? WHERE id = ?", firstToken, secondId)))
+                    .as("the partial unique index is what refuses the duplicate")
+                    .isInstanceOf(DataIntegrityViolationException.class)
+                    .hasMessageContaining("uq_sales_orders_company_claim_token");
+
+            assertThat(orderResponseOf(secondId).path("claimToken").asText())
+                    .as("the refused write left the row's own token in place")
+                    .isEqualTo(secondToken);
+        }
+
+        @Test
+        @DisplayName("a sale whose token is null, as every pre-T4a row is, is still readable")
+        void aSaleWithNoTokenIsStillReadable() throws Exception {
+            var created = createSaleThroughTheApi();
+            var orderId = UUID.fromString(created.path("id").asText());
+
+            // The row a sale created before this unit is: the column is nullable exactly so it needs no backfill,
+            // and the update is asserted to have reached the row so a scope that missed it cannot pass this.
+            var rows = inTransaction(
+                    () -> jdbcTemplate.update("UPDATE sales_orders SET claim_token = NULL WHERE id = ?", orderId));
+            assertThat(rows).as("the fixture's own write reached the row").isEqualTo(1);
+
+            var read = orderResponseOf(orderId);
+            assertThat(read.path("claimToken").isNull())
+                    .as("no token is required to read a sale")
+                    .isTrue();
+            assertThat(read.path("orderNumber").asText()).startsWith("SO-");
+        }
+
+        /**
+         * Two tokenless sales in one company, which is the state every row created before this unit is in.
+         *
+         * <p><b>The half that is a rule and the half that is a consequence.</b> Nullability is the decision — no
+         * backfill was written — and two NULLs coexisting is what makes it usable: a <b>plain</b> unique index would
+         * also admit them, because PostgreSQL treats NULLs as distinct, so this case does not prove the partiality.
+         * What it proves is that the no-backfill decision leaves the table's rows concentrated in one company, which
+         * is where every historical row is: two sales of one company, neither claimable, both answering reads.</p>
+         */
+        @Test
+        @DisplayName("two sales of one company may both hold no token, and both stay readable")
+        void twoSalesOfOneCompanyMayBothHoldNoToken() throws Exception {
+            var firstId = UUID.fromString(createSaleThroughTheApi().path("id").asText());
+            var secondId = UUID.fromString(createSaleThroughTheApi().path("id").asText());
+
+            assertThat(inTransaction(() -> jdbcTemplate.update(
+                            "UPDATE sales_orders SET claim_token = NULL WHERE id IN (?, ?)", firstId, secondId)))
+                    .as("the fixture cleared both rows in one statement")
+                    .isEqualTo(2);
+
+            for (var id : List.of(firstId, secondId)) {
+                var read = orderResponseOf(id);
+                assertThat(read.path("id").asText())
+                        .as("the read answered the sale it was asked for")
+                        .isEqualTo(id.toString());
+                assertThat(read.path("claimToken").isNull())
+                        .as("no token is required to read a sale, and none is invented for it")
+                        .isTrue();
+                assertThat(read.path("orderNumber").asText()).startsWith("SO-");
+            }
+        }
+
+        /**
+         * The same token under two companies, which the index must accept.
+         *
+         * <p><b>Why it needs a second company at all.</b> The key is {@code (company_id, claim_token)}, and {@code L9}
+         * has the claim resolve a ticket against the company in its path: a token that identified a sale across
+         * tenants would make the company in the path decorative. The counter-case — the same token twice in one
+         * company — is refused by the index, so the two cases together state the scope of the key from both sides.</p>
+         *
+         * <p><b>Why the foreign document is deleted and its company is not.</b> The chain is find-or-create, the shape
+         * this tree already seeds companies with, but a document left behind would reference a store row and pin it
+         * against the first suite that deletes its own wholesale — the failure this class's teardown comments name.
+         * The delete runs in a {@code finally} so a failed assertion cannot leave the row for the next class.</p>
+         */
+        @Test
+        @DisplayName("the same token in two companies is legal, because the key is scoped and not global")
+        void theSameTokenInTwoCompaniesIsLegal() throws Exception {
+            var token = createSaleThroughTheApi().path("claimToken").asText();
+            var other = otherCompany();
+            assertThat(other.companyId())
+                    .as("the second company is a different tenant, or the case proves nothing")
+                    .isNotEqualTo(companyId);
+
+            var foreignId = UUID.fromString(createSaleIn(other).path("id").asText());
+            try {
+                assertThat(TenantFixtures.inTenant(
+                                other.companyId(),
+                                () -> jdbcTemplate.update(
+                                        "UPDATE sales_orders SET claim_token = ? WHERE id = ?", token, foreignId)))
+                        .as("the foreign row took this company's token without the index refusing it")
+                        .isEqualTo(1);
+
+                assertThat(orderResponseOf(
+                                        foreignId,
+                                        salesJwtForChain(
+                                                other.chain(),
+                                                List.of(other.chain().storeId())))
+                                .path("claimToken")
+                                .asText())
+                        .as("one token, two companies: the key is scoped by company_id")
+                        .isEqualTo(token);
+
+                // And the token is not a way across tenants: this class's own principal cannot read the foreign sale,
+                // so the shared value identifies a document only inside the company whose row carries it.
+                mockMvc.perform(get("/api/sales-orders/{id}", foreignId).with(scopedSalesJwt()))
+                        .andExpect(status().isNotFound());
+            } finally {
+                deleteSalesOf(other.companyId());
+            }
+        }
+
+        /**
+         * A caller cannot choose the token, and a created sale answers one of the generator's.
+         *
+         * <p><b>Where the {@code 400} comes from, and why a control create is part of the case.</b>
+         * {@code SalesOrderRequest} has no {@code claimToken} component and the application keeps
+         * {@code fail-on-unknown-properties=true}, so a body carrying the field is refused before the service is
+         * entered — the answer is the handler's generic “Malformed or unreadable request body”, which names no field.
+         * A status alone would therefore accept <em>any</em> bad body as proof, so the same body <b>without</b> the field
+         * is posted first and is {@code 201}: the only difference between the two requests is the field under test.</p>
+         *
+         * <p>That is the rule being pinned rather than a coincidence of one serializer: the field is absent from the
+         * request record <b>because</b> a caller-chosen token would be a reusable one, so a component added there
+         * without a guard fails this case instead of shipping a token a client can dictate.</p>
+         */
+        @Test
+        @DisplayName("a request that states the token is refused, and a created sale answers one of its own")
+        void aRequestMayNotStateTheToken() throws Exception {
+            var chosen = "caller-chosen-claim-token-aaaaaaaaaa-0000";
+            var accepted = new HashMap<String, Object>(Map.of(
+                    "customerId", customerId,
+                    "companyStoreId", companyStoreId,
+                    "shiftId", shiftId,
+                    "userId", "user123",
+                    "items", List.of()));
+            var stated = new HashMap<>(accepted);
+            stated.put("claimToken", chosen);
+
+            // The control first: this exact body is a legal create, so the 400 below is attributable to the field.
+            var created = mockMvc.perform(post("/api/sales-orders")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(accepted))
+                            .with(scopedSalesJwt()))
+                    .andExpect(status().isCreated())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString();
+            assertThat(objectMapper.readTree(created).path("claimToken").asText())
+                    .as("the token is the generator's, never a value a caller could pick")
+                    .hasSize(43)
+                    .isNotEqualTo(chosen);
+
+            var before = orderCount();
+            mockMvc.perform(post("/api/sales-orders")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(stated))
+                            .with(scopedSalesJwt()))
+                    .andExpect(status().isBadRequest());
+            assertThat(orderCount())
+                    .as("a refused create writes no row, so no sale exists carrying a caller's token")
+                    .isEqualTo(before);
+        }
+
+        /**
+         * The token is born with the sale and no write after it moves the value.
+         *
+         * <p><b>Both halves read the row, not only the response.</b> A response that answered a cached entity while the
+         * column had been rewritten is exactly the shape of defect this pair exists for, and it is invisible to a case
+         * that reads only through the API. The column is therefore read back with SQL as well, after the {@code PUT} that
+         * replaces the whole header and its lines and after the {@code PATCH …/charge} that makes the document terminal.</p>
+         */
+        @Test
+        @DisplayName("the token survives a header rewrite and a charge")
+        void theTokenSurvivesARewriteAndACharge() throws Exception {
+            var variant = createTestVariant(new BigDecimal("100.00"));
+            var placed = createOrder(line(null, variant.getId(), "1.00"));
+            var token = storedClaimToken(placed.orderId());
+            assertThat(token).as("the created sale is born with a token").hasSize(43);
+
+            updateOrderItems(placed.orderId(), line(placed.itemId(variant.getId()), variant.getId(), "1.00"));
+            assertThat(storedClaimToken(placed.orderId()))
+                    .as("a full header and line replacement leaves the credential where it was")
+                    .isEqualTo(token);
+
+            chargeFromItsCurrentState(placed.orderId());
+            assertThat(storedClaimToken(placed.orderId()))
+                    .as("the charge makes the document terminal for its money, and the token is not money")
+                    .isEqualTo(token);
+            assertThat(orderResponseOf(placed.orderId()).path("claimToken").asText())
+                    .as("and the read endpoint answers the same value the column holds")
+                    .isEqualTo(token);
+        }
+
+        @Test
+        @DisplayName("the token is not derived from what the ticket prints")
+        void theTokenIsNotDerivedFromThePrintedNumber() throws Exception {
+            var first = createSaleThroughTheApi();
+            var second = createSaleThroughTheApi();
+            var firstNumber = first.path("orderNumber").asText();
+            var secondNumber = second.path("orderNumber").asText();
+            var firstToken = first.path("claimToken").asText();
+            var secondToken = second.path("claimToken").asText();
+
+            // The shape both documents share: one company, one printed number pattern.
+            assertThat(firstNumber).matches("SO-\\d{6}-\\d+");
+            assertThat(secondNumber).matches("SO-\\d{6}-\\d+");
+
+            // Inequality and not a hash property: nothing printed resolves the token, so the same company and the
+            // same number shape must not yield related values.
+            assertThat(firstToken).isNotEqualTo(secondToken);
+            assertThat(firstToken).doesNotContain(firstNumber).doesNotContain(secondNumber);
+            assertThat(secondToken).doesNotContain(firstNumber).doesNotContain(secondNumber);
+        }
+
+        /** A sale created through the API with no lines, answered as the endpoint's own JSON. */
+        private JsonNode createSaleThroughTheApi() throws Exception {
+            var request = new SalesOrderRequest(customerId, companyStoreId, shiftId, "user123", List.of());
+            var body = mockMvc.perform(post("/api/sales-orders")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request))
+                            .with(scopedSalesJwt()))
+                    .andExpect(status().isCreated())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString();
+            return objectMapper.readTree(body);
+        }
+
+        /** The column's value, read with SQL under this class's tenant: the row, never the entity a request cached. */
+        private String storedClaimToken(UUID orderId) {
+            return inTransaction(() -> jdbcTemplate.queryForObject(
+                    "SELECT claim_token FROM sales_orders WHERE id = ?", String.class, orderId));
+        }
+
+        /** How many documents this company holds, read under its tenant: what a refused create must not change. */
+        private int orderCount() {
+            return inTransaction(() -> jdbcTemplate.queryForObject("SELECT count(*) FROM sales_orders", Integer.class));
+        }
+
+        /**
+         * A second company with its own store, so a case can prove the key is scoped and not global.
+         *
+         * <p>Find-or-create through {@link TenantFixtures}, the shape the rest of this tree seeds a company with: the
+         * id is derived from the key and stated as the tenant <b>before</b> every read and write of the chain, because
+         * each row below is on a policy-armed table. Nothing else is seeded — no customer, no shift, no line, no
+         * accounting book — because the document this fixture places is a counter sale with no lines, the smallest sale
+         * a ticket can belong to, and a create does not reach any of those.</p>
+         */
+        private OtherCompany otherCompany() {
+            var company = TenantFixtures.findOrCreate(
+                    companyRepository, "CLAIM-TOKEN-B", "Claim Token B Company", "CLB010101ABC");
+            var chain = TenantFixtures.inTenant(company.getId(), () -> {
+                var country = countryRepository.findByCountryCode("MX").orElseThrow();
+                var companyCountry = companyCountryRepository
+                        .findByCompanyIdAndCountryId(company.getId(), country.getId())
+                        .orElseGet(() -> companyCountryRepository.save(CompanyCountry.builder()
+                                .company(company)
+                                .country(country)
+                                .build()));
+                var region =
+                        companyRegionRepository
+                                .findByCompanyCountryIdOrderByRegionNameAsc(companyCountry.getId())
+                                .stream()
+                                .filter(candidate -> "Claim Token Region".equals(candidate.getRegionName()))
+                                .findFirst()
+                                .orElseGet(() -> companyRegionRepository.save(CompanyRegion.builder()
+                                        .companyCountry(companyCountry)
+                                        .regionCode("CLB")
+                                        .regionName("Claim Token Region")
+                                        .enabled(true)
+                                        .build()));
+                var zone = companyZoneRepository.findByCompanyRegionIdOrderByZoneNameAsc(region.getId()).stream()
+                        .filter(candidate -> "Claim Token Zone".equals(candidate.getZoneName()))
+                        .findFirst()
+                        .orElseGet(() -> companyZoneRepository.save(CompanyZone.builder()
+                                .companyRegion(region)
+                                .zoneCode("CLB1")
+                                .zoneName("Claim Token Zone")
+                                .enabled(true)
+                                .build()));
+                var store = companyStoreRepository.findByCompanyZoneId(zone.getId()).stream()
+                        .filter(candidate -> "Claim Token Store".equals(candidate.getStoreName()))
+                        .findFirst()
+                        .orElseGet(() -> companyStoreRepository.save(CompanyStore.builder()
+                                .companyZone(zone)
+                                .storeName("Claim Token Store")
+                                .enabled(true)
+                                .build()));
+                return new StoreChain(
+                        company.getId(), companyCountry.getId(), region.getId(), zone.getId(), store.getId());
+            });
+            return new OtherCompany(company.getId(), chain);
+        }
+
+        /** A counter sale with no lines at the other company's store, placed by a principal that holds it. */
+        private JsonNode createSaleIn(OtherCompany other) throws Exception {
+            var request = new SalesOrderRequest(null, other.chain().storeId(), null, "user123", List.of());
+            var body = mockMvc.perform(post("/api/sales-orders")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request))
+                            .with(salesJwtForChain(
+                                    other.chain(), List.of(other.chain().storeId()))))
+                    .andExpect(status().isCreated())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString();
+            return objectMapper.readTree(body);
+        }
+
+        /** The other company's documents, so a row this class placed cannot pin the store the next suite deletes. */
+        private void deleteSalesOf(UUID otherCompanyId) {
+            TenantFixtures.inTenant(otherCompanyId, () -> salesOrderRepository.deleteAll());
+        }
+
+        /** The other company: its tenant id and the chain its principal's claims state. */
+        private record OtherCompany(UUID companyId, StoreChain chain) {}
+    }
+
     /**
      * A store-scoped {@code lc-sales} principal whose claims carry the real company -> country ->
      * region -> zone -> store chain, so the store guard passes through the real stack instead of
@@ -5750,10 +6141,11 @@ class SalesOrderIntegrationTest extends AbstractPostgresIntegrationTest {
      * the multi-store reassignment case; the claim accepts a comma-separated list.
      */
     private RequestPostProcessor scopedSalesJwt(UUID... extraStoreIds) {
+        var chain = storeChain();
         var storeIds = new ArrayList<UUID>();
-        storeIds.add(storeChain().storeId());
+        storeIds.add(chain.storeId());
         storeIds.addAll(List.of(extraStoreIds));
-        return salesJwtForStores(storeIds);
+        return salesJwtForChain(chain, storeIds);
     }
 
     /**
@@ -5764,7 +6156,17 @@ class SalesOrderIntegrationTest extends AbstractPostgresIntegrationTest {
      * and nothing else — and it is the same token built here once, so the two shapes cannot drift apart.</p>
      */
     private RequestPostProcessor salesJwtForStores(List<UUID> storeIds) {
-        var chain = storeChain();
+        return salesJwtForChain(storeChain(), storeIds);
+    }
+
+    /**
+     * The same principal for a chain a case names, which is what a document of another company needs.
+     *
+     * <p>The claims are the guard's whole input ({@code CurrentUserContext} reads the company and the store from the
+     * root of the token), so a principal for the other company is those four ids and nothing else: the case states the
+     * chain it seeded rather than a token the filter would resolve to this class's company.</p>
+     */
+    private RequestPostProcessor salesJwtForChain(StoreChain chain, List<UUID> storeIds) {
         var storeClaim = storeIds.stream().map(UUID::toString).collect(Collectors.joining(","));
 
         return jwt().authorities(ROLE_LC_SALES)

@@ -251,6 +251,10 @@ public class SalesOrderService {
                 .seqValue(seqValue)
                 .docNumber(docNumber)
                 .customerId(request.customerId())
+                // The ticket's credential is born with the sale (S5, T4a): one value per row, from `SecureRandom`,
+                // and nothing in the request can state it — so no caller can choose a token and no caller can reuse
+                // one. Uniqueness inside the company is the partial index's; this line only makes a fresh value.
+                .claimToken(ClaimToken.generate())
                 .companyStoreId(store.getId())
                 .shiftId(request.shiftId())
                 .userId(request.userId())
@@ -1588,6 +1592,7 @@ public class SalesOrderService {
                 so.getId(),
                 so.getOrderNumber(),
                 so.getCustomerId(),
+                so.getClaimToken(),
                 so.getCompanyStoreId(),
                 so.getShiftId(),
                 so.getUserId(),
