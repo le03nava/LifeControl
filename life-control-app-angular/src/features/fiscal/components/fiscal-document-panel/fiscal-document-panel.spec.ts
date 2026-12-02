@@ -387,6 +387,25 @@ describe('FiscalDocumentPanel', () => {
       expect(text()).toContain('no declara cliente');
     });
 
+    it('re-reads the receiver when the sale states one after the panel mounted', async () => {
+      await render({ customerId: null });
+      expect(text()).toContain('no declara cliente');
+
+      getCustomerById.mockReturnValue(of(receiver()));
+
+      fixture.componentRef.setInput('customerId', CUSTOMER_ID);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(
+        getCustomerById,
+        'a receiver the sale gained after mount is a receiver this panel has to read',
+      ).toHaveBeenCalledWith(CUSTOMER_ID);
+      expect(text()).not.toContain('no declara cliente');
+      expect(issueButton()).not.toBeNull();
+    });
+
     it('offers nothing while the sale is not completed', async () => {
       await render({ saleStatus: 'Pending' });
 

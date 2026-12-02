@@ -226,6 +226,15 @@ export class SalesOrderEdit implements OnInit {
   /** Whether this sale has no receiver: the selector's empty state, rendered as «Mostrador». */
   readonly isCounterSale = computed(() => this.receiverId() === '');
 
+  /**
+   * The sequence of the receiver write the page is waiting on.
+   *
+   * Two selections can be in flight at once, and an answer that arrives out of order would otherwise put back
+   * the receiver the operator already replaced — the same defect the row writers avoid by keying on the row id
+   * instead of the index.
+   */
+  private receiverWriteSeq = 0;
+
   // ─── Auto-creation on init (create mode) ─────────────────
   readonly creating = signal(false);
   private readonly _storeReady = signal(false);
@@ -384,11 +393,86 @@ export class SalesOrderEdit implements OnInit {
       });
   }
 
-  /** Called by the customer selector when the operator picks a receiver. */
+  /**
+   * Called by the customer selector when the operator picks a receiver.
+   *
+   * Picking it is what writes it. The template carries no save control, so a receiver that lived only in the
+   * form was a receiver the server never held: the fiscal panel reads the sale, and it reported a counter sale
+   * over a receiver the operator had already chosen. Nothing is written while the page is creating a sale —
+   * there is none yet, and the auto-creation carries the receiver instead.
+   */
   onCustomerSelected(customer: CustomerOption): void {
     this.receiverId.set(customer.id);
     this.receiverName.set(customer.name);
     this.headerForm().controls.customerId.setValue(customer.id);
+
+    this.persistReceiver();
+  }
+
+  /**
+   * Writes the header the operator changed, and holds the server's answer as the sale.
+   *
+   * The answer is what both screens read: the status chip, the totals and the fiscal panel's receiver all come
+   * from `loadedOrder`, so a write that did not land there would leave the page describing a sale the server
+   * does not have.
+   */
+  private persistReceiver(): void {
+    const id = this.orderId();
+    if (!id) return;
+
+    const seq = ++this.receiverWriteSeq;
+
+    this.salesOrderService
+      .update(id, this.headerRequest())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (order) => {
+          if (seq !== this.receiverWriteSeq) return;
+          this.loadedOrder.set(order);
+        },
+        error: (err: HttpErrorResponse) => {
+          if (seq !== this.receiverWriteSeq) return;
+          this.restoreReceiver();
+          const apiError = err.error as ApiError | undefined;
+          this.notificationService.showError(
+            apiError?.message ?? 'Could not save the receiver of the sales order.',
+          );
+        },
+      });
+  }
+
+  /**
+   * Puts the selector back on the receiver the sale states, after a write the server refused.
+   *
+   * A closed sale is the case that reaches here: its header is terminal, so the API answers `409` and the
+   * screen must not keep showing a receiver that no sale holds.
+   */
+  private restoreReceiver(): void {
+    const stated = this.loadedOrder()?.customerId ?? '';
+    this.headerForm().controls.customerId.setValue(stated);
+    this.receiverId.set(stated);
+    if (stated) {
+      this.loadReceiverName(stated);
+    } else {
+      this.receiverName.set('');
+    }
+  }
+
+  /**
+   * The header as the API's request states it.
+   *
+   * One builder for every header write — the save the template no longer offers (`T7` of
+   * `sale-receiver-at-issue`), the auto-creation and the receiver's own write — because two builders is how the
+   * paths start sending different fields.
+   */
+  private headerRequest(): SalesOrderRequest {
+    const formValue = this.headerForm().getRawValue();
+
+    return {
+      customerId: formValue.customerId || undefined,
+      companyStoreId: formValue.companyStoreId,
+      shiftId: formValue.shiftId || undefined,
+    };
   }
 
   /** Auto-create the sales order once the store is known. A counter sale states no receiver. */
@@ -397,14 +481,7 @@ export class SalesOrderEdit implements OnInit {
 
     this.creating.set(true);
 
-    const form = this.headerForm();
-    const formValue = form.getRawValue();
-
-    const request: SalesOrderRequest = {
-      customerId: formValue.customerId || undefined,
-      companyStoreId: formValue.companyStoreId,
-      shiftId: formValue.shiftId || undefined,
-    };
+    const request: SalesOrderRequest = this.headerRequest();
 
     this.salesOrderService
       .create(request)
@@ -788,13 +865,7 @@ export class SalesOrderEdit implements OnInit {
     this.generalError.set(null);
     this.saving.set(true);
 
-    const formValue = form.getRawValue();
-
-    const request: SalesOrderRequest = {
-      customerId: formValue.customerId || undefined,
-      companyStoreId: formValue.companyStoreId,
-      shiftId: formValue.shiftId || undefined,
-    };
+    const request: SalesOrderRequest = this.headerRequest();
 
     if (this.isEditMode()) {
       const id = this.orderId()!;
