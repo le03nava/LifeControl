@@ -1724,4 +1724,96 @@ describe('SalesOrderEdit', () => {
       );
     });
   });
+
+  // ══════════════════════════════════════════════════════════
+  // RECEIVER PERSISTENCE
+  // ══════════════════════════════════════════════════════════
+  //
+  // The receiver reached the server only through `onSave`, and the template carries no save control, so a
+  // receiver chosen on an existing sale lived in the form and nowhere else: the panel reads the sale the
+  // server states and went on saying «la venta no declara cliente» over a receiver the operator had already
+  // picked. The receiver is written when it is picked, and the sale the page holds is the server's answer.
+
+  describe('receiver persistence', () => {
+    const completedOrder: SalesOrder = { ...mockOrder, statusName: 'Completed' };
+    const pickedReceiver: CustomerOption = { id: 'cust-2', name: 'Ana López' };
+
+    async function renderPage(routeId: string | null): Promise<ComponentFixture<SalesOrderEdit>> {
+      await TestBed.configureTestingModule({
+        imports: [SalesOrderEdit, HttpClientTestingModule],
+        providers: baseProviders(routeId),
+      }).compileComponents();
+
+      salesOrderService = TestBed.inject(SalesOrderService) as unknown as typeof salesOrderService;
+      const page = TestBed.createComponent(SalesOrderEdit);
+      vi.spyOn(TestBed.inject(Router), 'navigate');
+      page.detectChanges();
+      return page;
+    }
+
+    function panelOf(page: ComponentFixture<SalesOrderEdit>): FiscalDocumentPanel | null {
+      const mounted = page.debugElement.query(By.directive(FiscalDocumentPanel));
+      return mounted ? (mounted.componentInstance as FiscalDocumentPanel) : null;
+    }
+
+    it('writes the receiver the operator picks, and the fiscal panel follows it', async () => {
+      const page = await renderPage('so-1');
+      const saved: SalesOrder = { ...completedOrder, customerId: pickedReceiver.id };
+      salesOrderService.update.mockReturnValue(of(saved));
+
+      page.componentInstance.loadedOrder.set(completedOrder);
+      page.detectChanges();
+
+      page.componentInstance.onCustomerSelected(pickedReceiver);
+      page.detectChanges();
+
+      expect(
+        salesOrderService.update,
+        'the receiver is the header field the operator can state, so picking it is what writes it',
+      ).toHaveBeenCalledWith('so-1', {
+        customerId: 'cust-2',
+        companyStoreId: 'store-1',
+        shiftId: 'shift-1',
+      });
+
+      // The page holds the server's answer, so the panel — which reads the sale — sees the same receiver.
+      expect(page.componentInstance.loadedOrder()?.customerId).toBe('cust-2');
+      expect(panelOf(page)?.customerId()).toBe('cust-2');
+    });
+
+    it('restores the receiver and reports the API sentence when the write is refused', async () => {
+      const page = await renderPage('so-1');
+      const refusal = 'Sales order so-1 is already finalized (COMPLETED)';
+      salesOrderService.update.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 409, error: { message: refusal } })),
+      );
+      const notificationService = TestBed.inject(NotificationService);
+
+      page.componentInstance.loadedOrder.set(completedOrder);
+      page.detectChanges();
+
+      page.componentInstance.onCustomerSelected(pickedReceiver);
+      page.detectChanges();
+
+      expect(
+        page.componentInstance.receiverId(),
+        'a refused write leaves the selector showing what the sale actually states',
+      ).toBe('cust-1');
+      expect(page.componentInstance.headerForm().controls.customerId.value).toBe('cust-1');
+      expect(notificationService.showError).toHaveBeenCalledWith(refusal);
+      expect(page.componentInstance.loadedOrder()?.customerId).toBe('cust-1');
+    });
+
+    it('writes nothing while the sale is being created', async () => {
+      const page = await renderPage(null);
+
+      page.componentInstance.onCustomerSelected(pickedReceiver);
+      page.detectChanges();
+
+      expect(
+        salesOrderService.update,
+        'there is no sale to update yet: the auto-creation carries the receiver instead',
+      ).not.toHaveBeenCalled();
+    });
+  });
 });

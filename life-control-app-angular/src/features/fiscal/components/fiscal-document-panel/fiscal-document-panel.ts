@@ -3,6 +3,7 @@ import {
   Component,
   computed,
   DestroyRef,
+  effect,
   inject,
   input,
   OnInit,
@@ -385,10 +386,16 @@ export class FiscalDocumentPanel implements OnInit {
   /** Whether the action may be clicked now: offered, and no attempt in flight. */
   readonly canIssue = computed(() => this.offersIssue() && !this._issuing());
 
+  constructor() {
+    // The receiver follows the sale, not the mount. The sale page writes the receiver while this panel is
+    // already on screen — a completed sale keeps its selector live — so a read wired to `ngOnInit` reported a
+    // counter sale over a receiver the server had already recorded, and nothing told the two states apart.
+    effect(() => this.loadReceiver());
+  }
+
   ngOnInit(): void {
     this.loadDocument();
     this.loadIssuer();
-    this.loadReceiver();
   }
 
   /**
@@ -611,6 +618,10 @@ export class FiscalDocumentPanel implements OnInit {
    * A sale that names no customer is a counter sale, and a counter sale cannot be invoiced — the API refuses it
    * (`FiscalDocumentSnapshotWriter#requireReceiver`). That is reported here rather than asked for, because
    * capturing a receiver is not this unit's job (`N1`).
+   *
+   * It runs on the sale's receiver and not on the mount. The sale page writes the receiver while this panel is
+   * already on screen — a completed sale keeps its selector live — so a read that ran once went on reporting a
+   * counter sale over a receiver the server had already recorded.
    */
   private loadReceiver(): void {
     this.receiver.set({ state: 'reading' });
