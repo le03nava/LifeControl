@@ -5,9 +5,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.lifecontrol.api.accounting.catalog.StarterAccountingCatalogApplier;
 import com.lifecontrol.api.fiscal.dto.FiscalDocumentDraft;
+import com.lifecontrol.api.fiscal.dto.FiscalReceiverRequest;
 import com.lifecontrol.api.fiscal.exception.FiscalIssuerProfileIncompleteException;
 import com.lifecontrol.api.fiscal.exception.FiscalLineKeyMissingException;
+import com.lifecontrol.api.fiscal.exception.FiscalReceiverContradictionException;
+import com.lifecontrol.api.fiscal.exception.FiscalReceiverDivergenceException;
 import com.lifecontrol.api.fiscal.exception.FiscalReceiverProfileIncompleteException;
+import com.lifecontrol.api.fiscal.exception.FiscalReceiverShapeInvalidException;
 import com.lifecontrol.api.fiscal.exception.FiscalSaleNotCompletedException;
 import com.lifecontrol.api.fiscal.exception.FiscalSaleNotFoundException;
 import com.lifecontrol.api.fiscal.exception.FiscalTaxMappingMissingException;
@@ -18,6 +22,7 @@ import com.lifecontrol.api.support.TenantFixtures;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
@@ -97,6 +102,16 @@ class FiscalDocumentSnapshotWriterIntegrationTest extends AbstractPostgresIntegr
     private static final String PRODUCT_KEY = "01010101";
 
     private static final String UNIT_KEY = "H87";
+
+    /** A receiver the tree has never stored, so "a row was created" is observable instead of assumed. */
+    private static final String INLINE_RFC = "INL020202AB3";
+
+    private static final String INLINE_NAME = "V110 Inline Receiver SA de CV";
+
+    /** A second stored customer of the same company, so "the sale's own customer wins" is observable. */
+    private static final String OTHER_RFC = "OTR030303CD4";
+
+    private static final String OTHER_NAME = "V110 Other Receiver SA de CV";
 
     @Autowired
     private FiscalDocumentSnapshotWriter writer;
@@ -304,6 +319,287 @@ class FiscalDocumentSnapshotWriterIntegrationTest extends AbstractPostgresIntegr
                     .isNull();
             assertMoney(line, "tasa_o_cuota", null);
         });
+    }
+
+    // ──────────────────────────────────────
+    // S1/S4 — the receiver enters at issue
+    // ──────────────────────────────────────
+
+    @Test
+    @DisplayName("S4: a counter sale is invoiceable with the five inline facts — the draft states them, and the "
+            + "customer row is created for the sale that comes next")
+    void anInlineReceiverIsSnapshotAndItsCustomerRowIsCreated() {
+        var counterSale = newCounterSale();
+
+        var draft = writer.createDraft(counterSale, ATTEMPT, inline(INLINE_RFC, INLINE_NAME));
+
+        var document = row(draft.id());
+        assertThat(document.get("receptor_rfc")).isEqualTo(INLINE_RFC);
+        assertThat(document.get("receptor_name")).isEqualTo(INLINE_NAME);
+        assertThat(document.get("receptor_regimen")).isEqualTo(RECEIVER_REGIME);
+        assertThat(document.get("receptor_zip_code")).isEqualTo(RECEIVER_ZIP);
+        assertThat(document.get("receptor_uso_cfdi")).isEqualTo(RECEIVER_USE);
+
+        // S4's decoupling, asserted where it is decided: the document carries the snapshot and the sale keeps
+        // stating nobody, because a COMPLETED sale is terminal (SalesOrderService.java:343) and this slice does
+        // not touch that rule.
+        assertThat(saleCustomerId(counterSale))
+                .as("sales_orders.customer_id is never written by an issue")
+                .isNull();
+
+        assertThat(customersWith(INLINE_RFC))
+                .as("the row exists for the next sale, which is the half a terminal sale cannot state")
+                .isEqualTo(1L);
+        var stored = jdbc.queryForMap("SELECT * FROM customers WHERE company_id = ? AND rfc = ?", company, INLINE_RFC);
+        assertThat(stored.get("legal_name")).isEqualTo(INLINE_NAME);
+        assertThat(stored.get("name"))
+                .as("the trade name of a receiver nobody typed is its legal name")
+                .isEqualTo(INLINE_NAME);
+        assertThat(stored.get("regimen_fiscal")).isEqualTo(RECEIVER_REGIME);
+        assertThat(stored.get("fiscal_zip_code")).isEqualTo(RECEIVER_ZIP);
+        assertThat(stored.get("default_uso_cfdi")).isEqualTo(RECEIVER_USE);
+    }
+
+    @Test
+    @DisplayName("S4: a counter sale that names an existing customer snapshots that customer, and creates no row")
+    void aCounterSaleIssuedWithACustomerIdSnapshotsThatCustomer() {
+        var receiver = newCustomer(OTHER_RFC, OTHER_NAME);
+        var counterSale = newCounterSale();
+
+        var draft = writer.createDraft(counterSale, ATTEMPT, stating(receiver));
+
+        var document = row(draft.id());
+        assertThat(document.get("receptor_rfc")).isEqualTo(OTHER_RFC);
+        assertThat(document.get("receptor_name")).isEqualTo(OTHER_NAME);
+        assertThat(document.get("receptor_regimen")).isEqualTo(RECEIVER_REGIME);
+        assertThat(customersWith(OTHER_RFC))
+                .as("a named customer is read, never created")
+                .isEqualTo(1L);
+        assertThat(saleCustomerId(counterSale)).isNull();
+    }
+
+    @Test
+    @DisplayName("S4/L7: a sale that names a customer keeps it, and a request that states that same receiver is "
+            + "accepted — the echo the sale screen sends")
+    void aSaleThatNamesItsOwnCustomerAcceptsTheReceiverItStatesWhenItIsItsOwn() {
+        var echoed = writer.createDraft(sale, ATTEMPT, stating(customer));
+
+        var byCustomerId = row(echoed.id());
+        assertThat(byCustomerId.get("receptor_rfc"))
+                .as("the document states the sale's own customer, which is the one the request echoed")
+                .isEqualTo(RECEIVER_RFC);
+        assertThat(byCustomerId.get("receptor_name")).isEqualTo(RECEIVER_NAME);
+        assertThat(saleCustomerId(sale))
+                .as("and the issue never rewrites the sale's customer")
+                .isEqualTo(customer);
+
+        // The inline half: the same taxpayer stated by its five facts is the same receiver, and creates no row.
+        var inlineEcho = writer.createDraft(sale, SECOND_ATTEMPT, inline(RECEIVER_RFC, RECEIVER_NAME));
+        assertThat(row(inlineEcho.id()).get("receptor_rfc")).isEqualTo(RECEIVER_RFC);
+        assertThat(customersWith(RECEIVER_RFC))
+                .as("an echoed receiver is never a second customer")
+                .isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("S4: a request that names another customer than the one the sale names is refused naming both "
+            + "identities, and writes nothing")
+    void aRequestThatNamesAnotherCustomerThanTheSaleIsRefused() {
+        var other = newCustomer(OTHER_RFC, OTHER_NAME);
+
+        assertThatThrownBy(() -> writer.createDraft(sale, ATTEMPT, stating(other)))
+                .isInstanceOf(FiscalReceiverContradictionException.class)
+                .hasMessageContaining("contradicts")
+                .hasMessageContaining(customer.toString())
+                .hasMessageContaining(other.toString());
+
+        assertThat(totalDocuments())
+                .as("a contradictory receiver is refused before the first write")
+                .isZero();
+        assertThat(saleCustomerId(sale))
+                .as("and the sale keeps the customer it named")
+                .isEqualTo(customer);
+    }
+
+    @Test
+    @DisplayName("S4: a request that states the inline facts of another taxpayer than the sale's receiver is "
+            + "refused naming both, and creates no customer")
+    void aRequestThatStatesTheInlineFactsOfAnotherTaxpayerIsRefused() {
+        assertThatThrownBy(() -> writer.createDraft(sale, ATTEMPT, inline(INLINE_RFC, INLINE_NAME)))
+                .isInstanceOf(FiscalReceiverContradictionException.class)
+                .hasMessageContaining("contradicts")
+                .hasMessageContaining(RECEIVER_RFC)
+                .hasMessageContaining(INLINE_RFC);
+
+        assertThat(totalDocuments()).isZero();
+        assertThat(customersWith(INLINE_RFC))
+                .as("a receiver the sale's own customer contradicts is never created")
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("S4: a request that states the sale's own RFC with other facts is refused naming the fact that "
+            + "differs, and writes nothing")
+    void aRequestThatStatesTheSaleCustomersRfcWithOtherFactsIsRefused() {
+        assertThatThrownBy(() -> writer.createDraft(sale, ATTEMPT, inline(RECEIVER_RFC, INLINE_NAME)))
+                .isInstanceOf(FiscalReceiverContradictionException.class)
+                .hasMessageContaining("legalName");
+
+        assertThat(totalDocuments()).isZero();
+        assertThat(customersWith(RECEIVER_RFC))
+                .as("and the customer row is never rewritten by a refused issue")
+                .isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("S4: the shape rule holds whatever the sale says, so a both-shapes receiver on a sale that "
+            + "names a customer is refused as a bad request and writes nothing")
+    void aReceiverStatingBothShapesIsRefusedOnASaleThatNamesACustomerToo() {
+        var both = new FiscalReceiverRequest(
+                customer, RECEIVER_RFC, RECEIVER_NAME, RECEIVER_REGIME, RECEIVER_ZIP, RECEIVER_USE);
+
+        assertThatThrownBy(() -> writer.createDraft(sale, ATTEMPT, both))
+                .isInstanceOf(FiscalReceiverShapeInvalidException.class)
+                .hasMessageContaining("customerId");
+
+        assertThat(totalDocuments()).isZero();
+    }
+
+    @Test
+    @DisplayName("S4: the same taxpayer stated in another case reuses the stored row and creates no second "
+            + "customer, and a row this path creates anyway carries one spelling")
+    void anInlineRfcStatedInAnotherCaseIsTheSameTaxpayer() {
+        var counterSale = newCounterSale();
+
+        var draft =
+                writer.createDraft(counterSale, ATTEMPT, inline(RECEIVER_RFC.toLowerCase(Locale.ROOT), RECEIVER_NAME));
+
+        assertThat(jdbc.queryForObject(
+                        "SELECT count(*) FROM customers WHERE company_id = ? AND lower(rfc) = lower(?)",
+                        Long.class,
+                        company,
+                        RECEIVER_RFC))
+                .as("one taxpayer is one row, whatever case its RFC was typed in")
+                .isEqualTo(1L);
+        assertThat(row(draft.id()).get("receptor_rfc"))
+                .as("and the document states the stored row's facts, not the spelling of the request")
+                .isEqualTo(RECEIVER_RFC);
+
+        // The other half: the row this path does create carries the upper-case RFC, so any case finds it again.
+        writer.createDraft(newCounterSale(), SECOND_ATTEMPT, inline(INLINE_RFC.toLowerCase(Locale.ROOT), INLINE_NAME));
+        assertThat(customersWith(INLINE_RFC))
+                .as("the created row is stored in one spelling")
+                .isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("S4: an inline receiver whose RFC the company already stores with the same facts reuses that row")
+    void anInlineReceiverMatchingAStoredCustomerWithTheSameFactsReusesIt() {
+        var counterSale = newCounterSale();
+
+        var draft = writer.createDraft(counterSale, ATTEMPT, inline(RECEIVER_RFC, RECEIVER_NAME));
+
+        assertThat(customersWith(RECEIVER_RFC))
+                .as("an identical stored customer is reused instead of duplicated")
+                .isEqualTo(1L);
+        var document = row(draft.id());
+        assertThat(document.get("receptor_rfc")).isEqualTo(RECEIVER_RFC);
+        assertThat(document.get("receptor_name")).isEqualTo(RECEIVER_NAME);
+    }
+
+    @Test
+    @DisplayName("S4: an inline receiver whose RFC the company stores with other facts is refused naming the "
+            + "facts that disagree, and writes no document")
+    void anInlineReceiverThatDisagreesWithTheStoredCustomerIsRefusedNamingTheFact() {
+        jdbc.update("UPDATE customers SET legal_name = 'V110 Stored Name SA de CV' WHERE id = ?", customer);
+        forgetCatalogReads();
+        var counterSale = newCounterSale();
+
+        assertThatThrownBy(() -> writer.createDraft(counterSale, ATTEMPT, inline(RECEIVER_RFC, INLINE_NAME)))
+                .isInstanceOf(FiscalReceiverDivergenceException.class)
+                .hasMessageContaining("legalName");
+
+        assertThat(totalDocuments()).as("a refused issue writes nothing").isZero();
+        assertThat(customersWith(RECEIVER_RFC))
+                .as("and never prefers one side of the disagreement")
+                .isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("S4: an inline receiver whose RFC matches an incomplete stored customer is refused naming the "
+            + "facts that row is missing")
+    void anInlineReceiverMatchingAnIncompleteCustomerIsRefusedNamingTheMissingFacts() {
+        jdbc.update("UPDATE customers SET default_uso_cfdi = NULL WHERE id = ?", customer);
+        forgetCatalogReads();
+        var counterSale = newCounterSale();
+
+        assertThatThrownBy(() -> writer.createDraft(counterSale, ATTEMPT, inline(RECEIVER_RFC, RECEIVER_NAME)))
+                .isInstanceOf(FiscalReceiverProfileIncompleteException.class)
+                .hasMessageContaining("default_uso_cfdi");
+
+        assertThat(totalDocuments()).isZero();
+    }
+
+    @Test
+    @DisplayName("S4: a receiver that names a customer of another company is refused by name, because a foreign "
+            + "customer is not a customer this sale can state")
+    void aReceiverNamingACustomerOfAnotherCompanyIsRefused() {
+        var foreign = newCompany("FOREIGN");
+        var foreignCustomer = newCustomer(foreign, "OTR040404EF5", "V110 Foreign Receiver SA de CV");
+        TenantFixtures.stateTenantWithinTheOpenTransaction(company, jdbc);
+        var counterSale = newCounterSale();
+
+        assertThatThrownBy(() -> writer.createDraft(counterSale, ATTEMPT, stating(foreignCustomer)))
+                .isInstanceOf(FiscalReceiverProfileIncompleteException.class)
+                .hasMessageContaining("is not a customer of company");
+
+        assertThat(totalDocuments()).isZero();
+    }
+
+    @Test
+    @DisplayName(
+            "S4: a receiver that states both shapes at once is refused as a bad request, and nothing is " + "written")
+    void aReceiverStatingBothShapesIsRefused() {
+        var counterSale = newCounterSale();
+        var both = new FiscalReceiverRequest(
+                customer, RECEIVER_RFC, RECEIVER_NAME, RECEIVER_REGIME, RECEIVER_ZIP, RECEIVER_USE);
+
+        assertThatThrownBy(() -> writer.createDraft(counterSale, ATTEMPT, both))
+                .isInstanceOf(FiscalReceiverShapeInvalidException.class)
+                .hasMessageContaining("customerId")
+                .hasMessageContaining("inline");
+
+        assertThat(totalDocuments()).isZero();
+    }
+
+    @Test
+    @DisplayName("S4: a receiver that states neither shape is refused as a bad request, and nothing is written")
+    void aReceiverStatingNeitherShapeIsRefused() {
+        var counterSale = newCounterSale();
+        var neither = new FiscalReceiverRequest(null, null, null, null, null, null);
+
+        assertThatThrownBy(() -> writer.createDraft(counterSale, ATTEMPT, neither))
+                .isInstanceOf(FiscalReceiverShapeInvalidException.class)
+                .hasMessageContaining("neither");
+
+        assertThat(totalDocuments()).isZero();
+    }
+
+    @Test
+    @DisplayName("S4: a receiver that states part of the inline facts is refused naming the one it omits, and "
+            + "nothing is written")
+    void aReceiverStatingPartOfTheInlineFactsIsRefusedNamingTheMissingOnes() {
+        var counterSale = newCounterSale();
+        var partial = new FiscalReceiverRequest(null, INLINE_RFC, INLINE_NAME, RECEIVER_REGIME, RECEIVER_ZIP, null);
+
+        assertThatThrownBy(() -> writer.createDraft(counterSale, ATTEMPT, partial))
+                .isInstanceOf(FiscalReceiverShapeInvalidException.class)
+                .hasMessageContaining("defaultUsoCfdi");
+
+        assertThat(totalDocuments()).isZero();
+        assertThat(customersWith(INLINE_RFC))
+                .as("a refused shape creates no customer either")
+                .isZero();
     }
 
     // ──────────────────────────────────────
@@ -610,24 +906,60 @@ class FiscalDocumentSnapshotWriterIntegrationTest extends AbstractPostgresIntegr
     }
 
     private UUID newCustomer() {
+        return newCustomer(RECEIVER_RFC, RECEIVER_NAME);
+    }
+
+    /** One stored customer of the primary company, with the whole profile {@code V107} requires of a receiver. */
+    private UUID newCustomer(String rfc, String legalName) {
+        return newCustomer(company, rfc, legalName);
+    }
+
+    /** One stored customer of {@code owner}, so a foreign company's customer is a row and not a guess. */
+    private UUID newCustomer(UUID owner, String rfc, String legalName) {
         var id = UUID.randomUUID();
         jdbc.update(
                 "INSERT INTO customers (id, company_id, name, sales_channel, rfc, legal_name, regimen_fiscal,"
                         + " fiscal_zip_code, default_uso_cfdi) VALUES (?, ?, ?, 'STORE', ?, ?, ?, ?, ?)",
                 id,
-                company,
-                "V110 Receiver trade name",
-                RECEIVER_RFC,
-                RECEIVER_NAME,
+                owner,
+                legalName + " trade name",
+                rfc,
+                legalName,
                 RECEIVER_REGIME,
                 RECEIVER_ZIP,
                 RECEIVER_USE);
         return id;
     }
 
+    /** The inline shape an issue request states: the five facts, and no {@code customerId}. */
+    private static FiscalReceiverRequest inline(String rfc, String legalName) {
+        return new FiscalReceiverRequest(null, rfc, legalName, RECEIVER_REGIME, RECEIVER_ZIP, RECEIVER_USE);
+    }
+
+    /** The existing-customer shape an issue request states: the id, and none of the five inline facts. */
+    private static FiscalReceiverRequest stating(UUID customerId) {
+        return new FiscalReceiverRequest(customerId, null, null, null, null, null);
+    }
+
+    /** How many rows of this company carry that RFC: the answer "reused" and "created" differ by. */
+    private long customersWith(String rfc) {
+        return jdbc.queryForObject(
+                "SELECT count(*) FROM customers WHERE company_id = ? AND rfc = ?", Long.class, company, rfc);
+    }
+
+    /** The customer a sale names, read from the row instead of restated, so "never written" is observable. */
+    private UUID saleCustomerId(UUID saleId) {
+        return jdbc.queryForObject("SELECT customer_id FROM sales_orders WHERE id = ?", UUID.class, saleId);
+    }
+
     /** A completed sale of the primary company, with its two lines, its disabled line and its two snapshots. */
     private UUID newSale(UUID receiver, boolean completed) {
-        var id = newSaleUnder(company, receiver);
+        return newSale(receiver, completed, 1L);
+    }
+
+    /** A sale of the primary company at a stated order-number sequence, so a case can ask for a second one. */
+    private UUID newSale(UUID receiver, boolean completed, long sequence) {
+        var id = newSaleUnder(company, receiver, sequence);
         if (completed) {
             jdbc.update("UPDATE sales_orders SET status = 'COMPLETED' WHERE id = ?", id);
             jdbc.update(
@@ -649,12 +981,31 @@ class FiscalDocumentSnapshotWriterIntegrationTest extends AbstractPostgresIntegr
      * after does not, and neither is a line with no description.</p>
      */
     private UUID newSaleUnder(UUID owner, UUID receiver) {
+        return newSaleUnder(owner, receiver, 1L);
+    }
+
+    /**
+     * A completed-in-memory counter sale of the primary company: the sale that names no customer, which is the one
+     * {@code S4} makes invoiceable at issue.
+     *
+     * <p>Its order-number sequence is stated well above the seeded sale's, because {@code SaleFixtures} derives
+     * {@code order_number} from it plus the sale's own id prefix and two sales of one company with the same
+     * sequence would collide on the unique key one time in sixty-five thousand runs.</p>
+     */
+    private UUID newCounterSale() {
+        return newSale(null, true, 100L + extraSales++);
+    }
+
+    /** How many extra sales a case has asked for, so their {@code order_number}s never collide. */
+    private long extraSales;
+
+    private UUID newSaleUnder(UUID owner, UUID receiver, long sequence) {
         var saleId = UUID.randomUUID();
         var lineOne = UUID.randomUUID();
         var lineTwo = UUID.randomUUID();
         var disabled = UUID.randomUUID();
         var tree = new SaleFixtures.Tree(owner, store, variant);
-        for (var statement : fixtures.saleStatements(tree, saleId, lineOne, lineTwo, 1L)) {
+        for (var statement : fixtures.saleStatements(tree, saleId, lineOne, lineTwo, sequence)) {
             jdbc.update(statement);
         }
         jdbc.update(fixtures.saleLine(tree, saleId, disabled, "1.0000", "10.0000", "0"));

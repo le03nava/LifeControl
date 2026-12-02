@@ -164,6 +164,24 @@ final class FiscalDocumentSeed {
     /** How many sales the second store has been asked for, so their {@code order_number}s never collide. */
     private int otherSales;
 
+    /**
+     * A completed sale of the seeded store that names <b>no</b> customer — the counter sale {@code S4} decouples
+     * from the invoice.
+     *
+     * <p>Its {@code order_number} sequence is stated well above the ones the other helpers use, so the shared
+     * fixture's derivation cannot collide when a case asks for more than one of them.</p>
+     *
+     * @return the id of a completed sale whose {@code customer_id} is {@code null}
+     */
+    UUID aCounterSale() {
+        var id = newSale(store, 100L + counterSales++);
+        jdbc.update("UPDATE sales_orders SET customer_id = NULL WHERE id = ?", id);
+        return id;
+    }
+
+    /** How many counter sales have been asked for, so their {@code order_number}s never collide. */
+    private int counterSales;
+
     UUID company() {
         return company;
     }
@@ -291,15 +309,32 @@ final class FiscalDocumentSeed {
     }
 
     private UUID newCustomer() {
+        return insertCustomer("Fiscal Stamp Receiver trade name", RECEIVER_RFC, RECEIVER_NAME);
+    }
+
+    /**
+     * A second customer of the seeded company, for the cases where a request states one receiver and the sale names
+     * another: the refusal that names <b>both</b> identities needs two rows to name, and a fixture that reused the
+     * seeded customer for both sides would assert nothing.
+     *
+     * @param rfc the second customer's RFC, which is what the request names it by
+     * @param legalName its legal name, which is what the document would state
+     * @return the id of a second, complete customer of the same company
+     */
+    UUID anotherCustomer(String rfc, String legalName) {
+        return insertCustomer(legalName + " trade name", rfc, legalName);
+    }
+
+    private UUID insertCustomer(String name, String rfc, String legalName) {
         var id = UUID.randomUUID();
         jdbc.update(
                 "INSERT INTO customers (id, company_id, name, sales_channel, rfc, legal_name, regimen_fiscal,"
                         + " fiscal_zip_code, default_uso_cfdi) VALUES (?, ?, ?, 'STORE', ?, ?, ?, ?, ?)",
                 id,
                 company,
-                "Fiscal Stamp Receiver trade name",
-                RECEIVER_RFC,
-                RECEIVER_NAME,
+                name,
+                rfc,
+                legalName,
                 RECEIVER_REGIME,
                 RECEIVER_ZIP,
                 RECEIVER_USE);
