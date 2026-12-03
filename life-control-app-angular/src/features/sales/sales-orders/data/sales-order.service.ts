@@ -76,6 +76,27 @@ export class SalesOrderService {
     } satisfies ChargeSalesOrderRequest);
   }
 
+  /**
+   * Fetch the claim QR of a charged sale, as the API renders it (`T8`).
+   *
+   * **Why this is the one read on this service that asks for a blob.** The app authenticates with a bearer token,
+   * which an `<img src>` cannot send, so the bytes are fetched here and the caller hands them to the browser
+   * through an object URL — the same hand-off `FiscalDocumentService.reprintXml` uses for the XML.
+   *
+   * **Why it states no URL of its own.** What the QR encodes is the public page the API configured
+   * (`app.ticket.public-base-url` + `/factura/{companyId}/{claimToken}`); the caller asks for the sale's QR and
+   * never names the target, so a printed code cannot point somewhere the server did not choose.
+   *
+   * A `404` is an answer and not a failure of this method: it means the deployment has no public base URL, the
+   * sale carries no claim token, or the sale was never charged — `T8` prints a ticket only for a completed sale —
+   * and the caller (the ticket) decides that it prints the receipt without the claim block. A sale of another store
+   * is not this case: the API answers `403`. `responseType: 'blob'` is load-bearing and is why this is not a plain
+   * `get`: without it the SVG would arrive as text and a UTF-8 decode would be applied to bytes it does not own.
+   */
+  claimQr(id: string): Observable<Blob> {
+    return this.http.get(`${this.baseUrl}/${id}/claim-qr`, { responseType: 'blob' });
+  }
+
   /** Soft-delete (disable) a sales order. */
   delete(id: string): Observable<void> {
     return this.http.delete<void>(`${this.baseUrl}/${id}`);

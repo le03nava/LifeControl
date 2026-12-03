@@ -1,0 +1,145 @@
+/**
+ * The ticket as a receipt (`T8`, `S5`).
+ *
+ * Two properties decide every rule below.
+ *
+ * **It is legible without color.** A receipt is printed on a thermal printer and photocopied: nothing here carries
+ * meaning in a hue. The total is separated by a rule and weight, the columns by alignment, and the claim copy by
+ * its own paragraph — so a monochrome print says exactly what the screen says.
+ *
+ * **It fits a paper roll.** 80 mm is the common width of the rolls these counters use, and the type stays at a
+ * fixed size instead of the app's scale: a receipt whose total shrinks with the window is a total nobody can read.
+ */
+:host {
+  display: block;
+}
+
+.ticket {
+  box-sizing: border-box;
+  // A paper roll, not a page: 80 mm wide, centered, and the same on screen as on paper.
+  width: 80mm;
+  margin: var(--space-lg, 1.5rem) auto;
+  padding: 4mm;
+  border: 1px solid #000;
+  background: #fff;
+  color: #000;
+  font-family: 'Courier New', Courier, monospace;
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
+.ticket-header {
+  text-align: center;
+}
+
+.ticket-store {
+  margin: 0 0 3mm;
+  font-size: 0.875rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.ticket-identity {
+  margin: 0 0 3mm;
+  font-size: 0.75rem;
+}
+
+.ticket-identity-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 4mm;
+
+  dt {
+    font-weight: 700;
+  }
+
+  dd {
+    margin: 0;
+  }
+}
+
+.ticket-lines {
+  width: 100%;
+  border-collapse: collapse;
+  border-top: 1px dashed #000;
+
+  th,
+  td {
+    padding: 1mm 0;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  th {
+    border-bottom: 1px dashed #000;
+    font-size: 0.6875rem;
+    text-transform: uppercase;
+  }
+
+  tr + tr td {
+    border-top: 1px dotted #000;
+  }
+}
+
+// The two money columns and the quantity are right-aligned so a column of numbers reads as a column.
+.ticket-line-quantity,
+.ticket-line-price,
+.ticket-line-amount {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.ticket-line-name {
+  word-break: break-word;
+}
+
+.ticket-footer {
+  margin-top: 3mm;
+  border-top: 1px solid #000;
+  padding-top: 2mm;
+}
+
+.ticket-total {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4mm;
+  font-size: 1rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.ticket-claim {
+  margin-top: 4mm;
+  text-align: center;
+}
+
+.ticket-claim-qr {
+  width: 40mm;
+  height: 40mm;
+  // A QR on paper is only scannable as a sharp, black-on-white square: no rounding, no shading, no scaling blur.
+  image-rendering: pixelated;
+  background: #fff;
+}
+
+.ticket-claim-copy {
+  margin: 2mm 0 0;
+  font-size: 0.6875rem;
+}
+
+/**
+ * On paper only the roll exists.
+ *
+ * The page's own print stylesheet hides its chrome (navigation, buttons, the fiscal panel, the item table's
+ * editing affordances) and leaves this component alone; here the roll loses its preview border and its page
+ * margins, so the printer is not asked to draw a frame around the paper.
+ */
+@media print {
+  .ticket {
+    width: auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+}

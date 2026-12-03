@@ -24,6 +24,7 @@ import {
 } from '../../components/sales-order-item-table/sales-order-item-table';
 import { ProductVariantSelector } from '../../components/product-variant-selector/product-variant-selector';
 import { SalesOrderChargePanel } from '../../components/sales-order-charge-panel/sales-order-charge-panel';
+import { SalesOrderTicket } from '../../components/sales-order-ticket/sales-order-ticket';
 import { CustomerSelector } from '../../components/customer-selector/customer-selector';
 import {
   FISCAL_ISSUABLE_STATUS,
@@ -61,6 +62,7 @@ import { ErrorBanner } from '@shared/ui';
     SalesOrderItemTable,
     ProductVariantSelector,
     SalesOrderChargePanel,
+    SalesOrderTicket,
     CustomerSelector,
     FiscalDocumentPanel,
     MatButtonModule,
@@ -268,6 +270,15 @@ export class SalesOrderEdit implements OnInit {
   // ─── Charge / Cobrar ─────────────────────────────────────
   readonly paymentMethods = signal<PaymentMethodOption[]>([]);
   readonly charging = signal(false);
+
+  /**
+   * The sale whose ticket is on screen, set by a successful charge and by nothing else (`T8`, `L11`).
+   *
+   * The trigger is the charge — «Automático al cobrar» — so this is not derived from `loadedOrder().statusName`:
+   * that would print a ticket every time an already-charged sale is opened, which is a receipt nobody asked for.
+   * The value is the charge's own answer, because the receipt has to state what the server recorded.
+   */
+  readonly ticketOrder = signal<SalesOrder | null>(null);
 
   constructor() {
     // When the store is known, auto-create the order. The receiver is not a precondition: a counter sale
@@ -829,12 +840,16 @@ export class SalesOrderEdit implements OnInit {
       .chargeSalesOrder(id, payments)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (charged) => {
           this.charging.set(false);
           this.notificationService.showSuccess('Sales order charged successfully.');
           // A background sync, not a bootstrap reload: charging is a mutation
           // path, and no mutation path may re-arm the page gate.
           this.syncOrder(id);
+          // The ticket goes on paper from the charge's own answer: the customer takes the receipt at the counter,
+          // so it may not wait for a re-read. A charge that was refused never reaches this line, and the state is
+          // left untouched, so a failed charge prints nothing (`T8`).
+          this.ticketOrder.set(charged);
         },
         error: (err: HttpErrorResponse) => {
           this.charging.set(false);

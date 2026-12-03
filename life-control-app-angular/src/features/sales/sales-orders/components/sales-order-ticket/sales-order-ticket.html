@@ -1,0 +1,69 @@
+<!--
+  The ticket is the receipt (`T8`, `S5`): store, folio, date, lines, total and — when the deployment has a public
+  page — the claim block. Nothing here is an editing affordance: this component only reads the sale's own values.
+
+  The outer `@if` is `S1`: only a charged sale has something to hand over. A sale in any other status renders no
+  ticket at all, which is why it prints nothing either.
+-->
+@if (isCompleted()) {
+  <section class="ticket" data-testid="sales-order-ticket" aria-label="Ticket de la venta">
+    <header class="ticket-header">
+      <h2 class="ticket-store">{{ storeName() ?? order().companyStoreName ?? '' }}</h2>
+      <dl class="ticket-identity">
+        <div class="ticket-identity-row">
+          <dt>Folio</dt>
+          <dd class="ticket-folio">{{ order().orderNumber }}</dd>
+        </div>
+        <div class="ticket-identity-row">
+          <dt>Fecha</dt>
+          <dd class="ticket-date">{{ order().orderDate | date: dateFormat }}</dd>
+        </div>
+      </dl>
+    </header>
+
+    <table class="ticket-lines">
+      <thead>
+        <tr>
+          <th class="ticket-line-name" scope="col">Producto</th>
+          <th class="ticket-line-quantity" scope="col">Cant.</th>
+          <th class="ticket-line-price" scope="col">Precio</th>
+          <th class="ticket-line-amount" scope="col">Importe</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (line of order().items; track line.id) {
+          <tr>
+            <td class="ticket-line-name">{{ line.productVariantName }}</td>
+            <td class="ticket-line-quantity">{{ line.quantity }}</td>
+            <td class="ticket-line-price">{{ line.listPrice | money: order().currency }}</td>
+            <td class="ticket-line-amount">{{ line.finalPrice | money: order().currency }}</td>
+          </tr>
+        }
+      </tbody>
+    </table>
+
+    <footer class="ticket-footer">
+      <div class="ticket-total">
+        <span class="ticket-total-label">Total</span>
+        <span class="ticket-total-amount">{{ order().totalAmount | money: order().currency }}</span>
+      </div>
+
+      <!--
+        The claim block exists only when there is a QR to show. A `404` — no public page, no token, a sale that was
+        never charged — renders nothing here rather than an empty frame or a link that opens nothing.
+      -->
+      @if (claimQrUrl(); as qrUrl) {
+        <div class="ticket-claim" data-testid="ticket-claim">
+          <img
+            class="ticket-claim-qr"
+            [src]="qrUrl"
+            alt="Código QR para facturar este ticket"
+            (load)="onClaimQrReady()"
+            (error)="onClaimQrBroken()"
+          />
+          <p class="ticket-claim-copy">Factura este ticket en línea escaneando el código.</p>
+        </div>
+      }
+    </footer>
+  </section>
+}

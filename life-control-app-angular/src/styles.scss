@@ -328,3 +328,28 @@ h6 {
 .animate-slide-in-up {
   animation: slideInUp 0.3s ease-out;
 }*/
+
+/* ─── Printed sale ticket (T8) ────────────────────────────────────────────────────────────────────────
+ * `window.print()` renders the whole document, and the application shell — sidebar and toolbar — is not a
+ * child of the routed page, so no page-level rule can reach it. The ticket adds `printing-ticket` to the
+ * body for the duration of the print and takes it off on `afterprint`, and this block hides every element
+ * and then reveals the ticket's own subtree. `visibility` and not `display`: `display: none` on an ancestor
+ * would take the ticket down with it, because the ticket lives inside the layout the rule is hiding.
+ */
+@media print {
+  body.printing-ticket {
+    * {
+      visibility: hidden;
+    }
+
+    app-sales-order-ticket,
+    app-sales-order-ticket * {
+      visibility: visible;
+    }
+
+    app-sales-order-ticket {
+      position: absolute;
+      inset: 0;
+    }
+  }
+}

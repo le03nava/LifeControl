@@ -192,3 +192,29 @@
   color: var(--mat-sys-on-surface-variant, #5f6368);
   white-space: nowrap;
 }
+
+/**
+ * ── The printed receipt (T8) ──────────────────────────────────────────────
+ *
+ * The page prints as the ticket and nothing else. Everything the operator needs on screen — the header with its
+ * actions, the receiver selector, the item table with its editable cells and its scan field, the charge panel and
+ * the fiscal panel — is a control, and a control on paper is an editing affordance nobody can use. On paper only
+ * the receipt is left, so this hides every direct child of the page except the ticket itself.
+ *
+ * Selecting by exclusion instead of listing today's chrome is what keeps this true: the next component added to
+ * this page is hidden by existing, not by a reviewer remembering to name it here.
+ *
+ * What this stylesheet **cannot** reach: the application shell around the routed page (sidebar, toolbar), which
+ * lives outside this component. On paper that frame is still the browser's problem — the app has no global print
+ * stylesheet yet, and a route-level component is not where one belongs.
+ */
+@media print {
+  .sales-order-edit-page > *:not(app-sales-order-ticket) {
+    display: none !important;
+  }
+
+  .sales-order-edit-page {
+    padding: 0;
+    max-width: none;
+  }
+}

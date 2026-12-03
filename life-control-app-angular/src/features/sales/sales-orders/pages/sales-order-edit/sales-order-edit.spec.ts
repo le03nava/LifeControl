@@ -8,6 +8,7 @@ import { SalesOrderEdit } from './sales-order-edit';
 import { ProductVariantSelector } from '../../components/product-variant-selector/product-variant-selector';
 import { SalesOrderItemTable } from '../../components/sales-order-item-table/sales-order-item-table';
 import { FiscalDocumentPanel } from '@features/fiscal/components/fiscal-document-panel/fiscal-document-panel';
+import { SalesOrderTicket } from '../../components/sales-order-ticket/sales-order-ticket';
 import { SalesOrderService } from '../../data/sales-order.service';
 import { ProfileService } from '@features/user/profile/data/profile.service';
 import { CompanyStoreService } from '@features/companies/stores/data/company-store.service';
@@ -112,6 +113,7 @@ describe('SalesOrderEdit', () => {
     deleteItem: ReturnType<typeof vi.fn>;
     updateItemStatus: ReturnType<typeof vi.fn>;
     chargeSalesOrder: ReturnType<typeof vi.fn>;
+    claimQr: ReturnType<typeof vi.fn>;
   };
   let router: Router;
 
@@ -128,6 +130,13 @@ describe('SalesOrderEdit', () => {
     deleteItem: vi.fn(),
     updateItemStatus: vi.fn(),
     chargeSalesOrder: vi.fn(),
+    // The ticket's claim QR (`T8`). It answers a blob here so a page case that renders a charged sale gets its
+    // claim block; the bytes and the object URL are the ticket's own spec's business.
+    claimQr: vi
+      .fn()
+      .mockReturnValue(
+        of(new Blob(['<svg xmlns="http://www.w3.org/2000/svg"/>'], { type: 'image/svg+xml' })),
+      ),
   });
 
   const baseProviders = (routeId: string | null) => [
@@ -1619,6 +1628,116 @@ describe('SalesOrderEdit', () => {
       expect(salesOrderService.chargeSalesOrder).toHaveBeenCalledWith('so-1', [
         { paymentMethodId: 'pm-2', amount: 500 },
       ]);
+    });
+  });
+
+  // ══════════════════════════════════════════════════════════
+  // THE PRINTED TICKET (T8)
+  // ══════════════════════════════════════════════════════════
+  //
+  // The ticket is automatic **because the charge is the trigger** (`L11`: «Automático al cobrar»). What is
+  // pinned here is the wiring, which no other file covers: that a successful charge mounts the ticket and
+  // prints it with no further click, that a refused charge prints nothing at all, and that the automatic
+  // print does not cost the charge path anything it already did.
+
+  describe('printed ticket on charge', () => {
+    const completedOrder: SalesOrder = { ...mockOrder, statusName: 'Completed' };
+    const OBJECT_URL = 'blob:ticket-claim-qr';
+
+    let print: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(async () => {
+      // jsdom implements neither half of the object-URL API, and prints nothing at all.
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        writable: true,
+        value: vi.fn(() => OBJECT_URL),
+      });
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        configurable: true,
+        writable: true,
+        value: vi.fn(),
+      });
+      print = vi.spyOn(window, 'print').mockImplementation(() => undefined);
+
+      await TestBed.configureTestingModule({
+        imports: [SalesOrderEdit, HttpClientTestingModule],
+        providers: baseProviders('so-1'),
+      }).compileComponents();
+
+      fixture = TestBed.createComponent(SalesOrderEdit);
+      component = fixture.componentInstance;
+      salesOrderService = TestBed.inject(SalesOrderService) as unknown as typeof salesOrderService;
+      vi.spyOn(TestBed.inject(Router), 'navigate');
+      fixture.detectChanges();
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      Reflect.deleteProperty(URL, 'createObjectURL');
+      Reflect.deleteProperty(URL, 'revokeObjectURL');
+    });
+
+    /** The mounted ticket, or `null` when the page put nothing on paper. */
+    function ticketOf(): SalesOrderTicket | null {
+      const mounted = fixture.debugElement.query(By.directive(SalesOrderTicket));
+      return mounted ? (mounted.componentInstance as SalesOrderTicket) : null;
+    }
+
+    it('prints the ticket when the charge succeeds, with no further click', () => {
+      salesOrderService.chargeSalesOrder = vi.fn().mockReturnValue(of(completedOrder));
+      salesOrderService.getSalesOrder = vi.fn().mockReturnValue(of(completedOrder));
+
+      component.onCharge([{ paymentMethodId: 'pm-1', amount: 500 }]);
+      fixture.detectChanges();
+
+      expect(
+        ticketOf(),
+        'a charged sale is the receipt the operator hands over (`S5`)',
+      ).not.toBeNull();
+
+      // The claim block settles one request later, and the print waits for it so the paper carries the QR.
+      fixture.detectChanges();
+      (fixture.nativeElement as HTMLElement)
+        .querySelector('app-sales-order-ticket img')
+        ?.dispatchEvent(new Event('load'));
+
+      expect(
+        print,
+        'one charge is one receipt: printing twice would hand the customer two tickets',
+      ).toHaveBeenCalledTimes(1);
+      expect((fixture.nativeElement as HTMLElement).textContent).toContain(mockOrder.orderNumber);
+    });
+
+    it('prints nothing when the charge is refused', () => {
+      salesOrderService.chargeSalesOrder = vi
+        .fn()
+        .mockReturnValue(
+          throwError(
+            () => new HttpErrorResponse({ status: 409, error: { message: 'Insufficient stock' } }),
+          ),
+        );
+
+      component.onCharge([{ paymentMethodId: 'pm-1', amount: 500 }]);
+      fixture.detectChanges();
+
+      expect(ticketOf(), 'nothing was charged, so there is no ticket').toBeNull();
+      expect(print).not.toHaveBeenCalled();
+    });
+
+    it('keeps the success notice and the background re-read, and arms no page gate', () => {
+      const notificationService = TestBed.inject(NotificationService);
+      salesOrderService.chargeSalesOrder = vi.fn().mockReturnValue(of(completedOrder));
+      salesOrderService.getSalesOrder = vi.fn().mockReturnValue(of(completedOrder));
+
+      component.onCharge([{ paymentMethodId: 'pm-1', amount: 500 }]);
+      fixture.detectChanges();
+
+      expect(notificationService.showSuccess).toHaveBeenCalledWith(
+        'Sales order charged successfully.',
+      );
+      expect(salesOrderService.getSalesOrder).toHaveBeenCalledWith('so-1');
+      expect(component.initialLoading(), 'no mutation path may re-arm the page gate').toBe(false);
     });
   });
 
