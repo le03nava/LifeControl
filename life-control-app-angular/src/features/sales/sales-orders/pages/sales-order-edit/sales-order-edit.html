@@ -134,4 +134,10 @@
       }
     </form>
   }
+
+  <!-- El ticket impreso (T8): sólo existe después de un cobro exitoso, y se imprime solo una vez que su bloque de
+       reclamo se resuelve. La venta que muestra es la que el cobro contestó, nunca una suma local de las líneas. -->
+  @if (ticketOrder(); as chargedOrder) {
+    <app-sales-order-ticket [order]="chargedOrder" [storeName]="displayStoreName()" />
+  }
 </div>
