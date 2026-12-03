@@ -5815,6 +5815,75 @@ class SalesOrderIntegrationTest extends AbstractPostgresIntegrationTest {
         }
 
         @Test
+        @DisplayName("the ticket path answers with no bearer token, and the summary carries no line items")
+        void theTicketPathAnswersWithNoToken() throws Exception {
+            var sale = createCompletedSaleThroughTheApi();
+            var token = sale.path("claimToken").asText();
+
+            var body = mockMvc.perform(get(publicTicketPath(companyId, token)))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString();
+            var summary = objectMapper.readTree(body);
+
+            assertThat(summary.has("orderNumber"))
+                    .as("the summary is what the customer reads before stating a receiver")
+                    .isTrue();
+            assertThat(summary.has("items") || summary.has("payments"))
+                    .as("what was bought is a receipt's business, and the ticket already prints it")
+                    .isFalse();
+            assertThat(summary.has("receiverDeclared"))
+                    .as("the page must know whether the sale already names a receiver without learning who")
+                    .isTrue();
+        }
+
+        @Test
+        @DisplayName("the same token under another company's path answers 404, never the sale")
+        void theSameTokenUnderAnotherCompanyAnswersNotFound() throws Exception {
+            var sale = createCompletedSaleThroughTheApi();
+            var token = sale.path("claimToken").asText();
+            var other = otherCompany();
+            try {
+                mockMvc.perform(get(publicTicketPath(other.companyId(), token))).andExpect(status().isNotFound());
+
+                // The same token, its own company: this is what makes the 404 above a statement about the
+                // tenant and not about the token's shape or the sale's status.
+                mockMvc.perform(get(publicTicketPath(companyId, token))).andExpect(status().isOk());
+            } finally {
+                deleteSalesOf(other.companyId());
+            }
+        }
+
+        @Test
+        @DisplayName("an unknown token answers 404, and never 403")
+        void anUnknownTokenAnswersNotFound() throws Exception {
+            mockMvc.perform(get(publicTicketPath(companyId, "A".repeat(43)))).andExpect(status().isNotFound());
+        }
+
+        /**
+         * A sale that is not {@code COMPLETED} answers the same {@code 404} an unresolved token does.
+         *
+         * <p><b>Why one answer and not a second status.</b> A draft or pending sale is not a purchase yet: the token
+         * exists from creation, so the only thing a holder of the paper could learn from a distinct status is that
+         * the sale exists and has not been charged. That is the sale's business and not a stranger's, and
+         * {@code GET /api/sales-orders/{id}/claim-qr} already states the same rule for the printed side.</p>
+         */
+        @Test
+        @DisplayName("a sale that is not COMPLETED answers 404, exactly as an unresolved token does")
+        void aSaleThatIsNotCompletedAnswersNotFound() throws Exception {
+            var draft = createSaleThroughTheApi();
+            var token = draft.path("claimToken").asText();
+
+            mockMvc.perform(get(publicTicketPath(companyId, token))).andExpect(status().isNotFound());
+        }
+
+        /** The public path the printed ticket's QR encodes, built here rather than read from the server. */
+        private String publicTicketPath(UUID companyId, String token) {
+            return "/api/public/companies/" + companyId + "/tickets/" + token;
+        }
+
+        @Test
         @DisplayName("the database refuses the same token twice in one company, and the row is not overwritten")
         void theSameTokenTwiceInOneCompanyIsRefused() throws Exception {
             var firstToken = createSaleThroughTheApi().path("claimToken").asText();
@@ -6049,6 +6118,24 @@ class SalesOrderIntegrationTest extends AbstractPostgresIntegrationTest {
                     .getResponse()
                     .getContentAsString();
             return objectMapper.readTree(body);
+        }
+
+        /**
+         * A <b>charged</b> counter sale, answered as the read endpoint's own JSON: the only state a printed
+         * ticket belongs to.
+         *
+         * <p><b>Why the public cases cannot use {@link #createSaleThroughTheApi()}.</b> A created sale is
+         * {@code DRAFT}, and the public read answers {@code 404} for anything that is not {@code COMPLETED} — the
+         * same rule the QR endpoint states. A draft also carries no lines, so it cannot be charged as it stands:
+         * this fixture places one real line of a stocked variant and drives the sale through the production charge
+         * ({@link #chargeFromItsCurrentState}), which is the transition the rest of this suite uses. The sale then
+         * answers the token the ticket prints, and its state is the one the page can invoice.</p>
+         */
+        private JsonNode createCompletedSaleThroughTheApi() throws Exception {
+            var variant = createTestVariant(new BigDecimal("100.00"));
+            var placed = createOrder(line(null, variant.getId(), "1.00"));
+            chargeFromItsCurrentState(placed.orderId());
+            return orderResponseOf(placed.orderId());
         }
 
         /** The column's value, read with SQL under this class's tenant: the row, never the entity a request cached. */

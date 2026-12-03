@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 import com.lifecontrol.api.common.auth.CurrentUserContext;
 import com.lifecontrol.api.config.ratelimit.RateLimitProperties;
+import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -62,6 +63,16 @@ class SecurityConfigAccessTest {
 
         @GetMapping("/swagger-ui.html")
         ResponseEntity<String> swaggerUi() {
+            return ResponseEntity.ok(HANDLER_REACHED);
+        }
+
+        /**
+         * The printed ticket's path, mapped exactly as the public controller maps it — a single company
+         * segment and a single token segment — so the probe proves the chain admits <b>this</b> shape and not a
+         * namespace.
+         */
+        @GetMapping("/api/public/companies/{companyId}/tickets/{token}")
+        ResponseEntity<String> publicTicket() {
             return ResponseEntity.ok(HANDLER_REACHED);
         }
     }
@@ -146,6 +157,36 @@ class SecurityConfigAccessTest {
 
         assertRefused(response.getStatus());
         assertThat(response.getContentAsString()).doesNotContain(HANDLER_REACHED);
+    }
+
+    @Test
+    @DisplayName("the printed ticket's path reaches its handler with no authentication")
+    void publicTicketPath_reachesItsHandlerWithNoToken() throws Exception {
+        var response = mockMvc.perform(
+                        get("/api/public/companies/{companyId}/tickets/{token}", UUID.randomUUID(), "A".repeat(43)))
+                .andReturn()
+                .getResponse();
+
+        assertThat(response.getStatus())
+                .as("the customer holding the paper has no session, so a 401 here is an unreachable ticket")
+                .isEqualTo(200);
+        assertThat(response.getContentAsString())
+                .as("the chain must reach the handler instead of refusing before it")
+                .contains(HANDLER_REACHED);
+    }
+
+    @Test
+    @DisplayName("the public entry is one segment deep: a path deeper than the ticket is still refused")
+    void deeperPublicPath_stillRequiresAuthentication() throws Exception {
+        var response = mockMvc.perform(get(
+                        "/api/public/companies/{companyId}/tickets/{token}/more", UUID.randomUUID(), "A".repeat(43)))
+                .andReturn()
+                .getResponse();
+
+        assertRefused(response.getStatus());
+        assertThat(response.getContentAsString())
+                .as("a namespace would be open by omission; the pattern is not one")
+                .doesNotContain(HANDLER_REACHED);
     }
 
     @Test

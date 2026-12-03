@@ -10,6 +10,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -19,7 +20,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * Once-per-request filter that enforces rate limits on {@code /api/users-admin/**} endpoints.
+ * Once-per-request filter that enforces rate limits on the paths named by {@link #LIMITED_PATH_PREFIXES}:
+ * {@code /api/users-admin/**} and the printed ticket's public read.
  * <p>
  * Uses Bucket4j token-bucket algorithm with in-memory storage. Each endpoint has an
  * independent bucket configured via {@link RateLimitProperties}. Internal IP whitelist
@@ -33,6 +35,11 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * endpoint's budget blocked every other caller, and {@code X-RateLimit-Remaining} described a budget
  * nobody in particular owned. The address is the one {@link ClientIpResolver} returns, so a forwarded
  * header only counts when the peer is a trusted proxy.
+ * <p>
+ * <b>The client address is the key even on the public ticket path, and never the token.</b> A bucket per
+ * token would be a map that grows with the traffic a caller decides to send — each 43-character value
+ * would buy a fresh budget — and the token is a bearer secret that has no business being a map key. The
+ * path is rate limited as one endpoint by whoever calls it.
  * <p>
  * <b>The map is bounded without a cache dependency, and the bound is behavioural.</b> One entry per
  * client per endpoint grows with the number of client addresses, which is exactly the quantity a
@@ -63,6 +70,18 @@ public class RateLimitFilter extends OncePerRequestFilter {
     /** How many requests pass between two sweeps of the bucket map. */
     static final int SWEEP_INTERVAL_REQUESTS = 256;
 
+    /**
+     * The path prefixes this filter applies to, matched by {@code startsWith} exactly as
+     * {@link #resolveEndpointKey} matches them.
+     *
+     * <p><b>A path outside the list is not limited at all</b> — no bucket, no headers, no 429 — so an entry here
+     * is what arms an endpoint and every other path in the tree is unlimited by omission rather than by decision.
+     * The public ticket path is listed because it is reachable with no token, which is precisely the traffic a
+     * limiter exists for: a token holder can retry without ever authenticating, and the endpoint's own key
+     * ({@code app.rate-limit.endpoints./api/public/companies}) is what states its budget.</p>
+     */
+    private static final List<String> LIMITED_PATH_PREFIXES = List.of("/api/users-admin/", "/api/public/companies/");
+
     private final RateLimitProperties properties;
 
     /**
@@ -84,7 +103,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
             return true;
         }
         var path = request.getRequestURI();
-        return !path.startsWith("/api/users-admin/");
+        return LIMITED_PATH_PREFIXES.stream().noneMatch(path::startsWith);
     }
 
     @Override

@@ -43,6 +43,24 @@ public interface SalesOrderRepository extends JpaRepository<SalesOrder, UUID> {
 
     List<SalesOrder> findByShiftId(UUID shiftId);
 
+    /**
+     * The sale a printed ticket's claim token names, inside the company that ticket belongs to.
+     *
+     * <p><b>The company is stated even though row level security already scopes.</b> {@code V116} made the token
+     * unique <b>per company</b> ({@code uq_sales_orders_company_claim_token}) and not globally, which is correct —
+     * two tenants may hold the same random value without one being able to claim the other's sale — so the company
+     * is part of the question a caller is asking, not a filter the policy happens to add. Stating it makes a wrong
+     * scope impossible to pass <b>silently</b>: a token read under another tenant's scope answers empty instead of a
+     * row that looks like the caller's own. The predicate is the repository's, not the caller's, exactly as the
+     * store-scoped finders above state theirs.</p>
+     *
+     * <p><b>It answers any state and any token.</b> A row whose token is {@code null} — every sale created before
+     * {@code V116} — and a sale that is not {@code COMPLETED} are the caller's to judge, because the answer to both
+     * is the same {@code 404} the endpoint states, and hiding that decision inside a query would make the rule
+     * depend on what the caller asked.</p>
+     */
+    Optional<SalesOrder> findByClaimTokenAndCompanyId(String claimToken, UUID companyId);
+
     Page<SalesOrder> findByEnabledTrueOrderByCreatedAtDesc(Pageable pageable);
 
     @Query("""

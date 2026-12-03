@@ -67,6 +67,21 @@ class RateLimitFilterTest {
 
             assertThat(result).isFalse();
         }
+
+        @Test
+        @DisplayName("should return false for the public ticket path when enabled")
+        void shouldNotFilter_PublicTicketPath_WhenEnabled() {
+            properties.setEnabled(true);
+            var request = new MockHttpServletRequest(
+                    "GET", "/api/public/companies/11111111-1111-1111-1111-111111111111/tickets/" + "A".repeat(43));
+
+            var result = filter.shouldNotFilter(request);
+
+            assertThat(result)
+                    .as("a surface with no session is the one an unauthenticated caller can hammer, so it is "
+                            + "exactly the path the filter must never skip")
+                    .isFalse();
+        }
     }
 
     @Nested

@@ -19,6 +19,20 @@ public class SecurityConfig {
     private static final List<String> ALWAYS_PUBLIC_URLS = List.of("/actuator/health", "/actuator/prometheus");
 
     /**
+     * The printed ticket's path, and the only unauthenticated way into {@code life-control-api}.
+     *
+     * <p><b>Stated as a pattern and not as {@code /api/public/**}, the same way the API states it.</b> A
+     * namespace would become public the day the first endpoint landed in it, and a gateway that forwards a path
+     * it does not admit is a 401 in front of a working endpoint. The wildcards are single segments — a company id
+     * and the 43-character token — so nothing deeper is admitted by accident.</p>
+     *
+     * <p><b>The token on the paper is the credential.</b> The customer has no session, so there is nothing for this
+     * chain to authenticate: the sale is the one that token names, inside the company the path names, and the API
+     * opens that tenant's scope itself.</p>
+     */
+    private static final String PUBLIC_TICKET_URL = "/api/public/companies/*/tickets/*";
+
+    /**
      * The rest of the management surface. It is not gated on a role: this gateway derives authorities
      * from the token's {@code scope} claim, so a {@code hasAuthority} rule would refuse administrators
      * as well. It is denied, and only {@code security.actuator-public} (dev) opens it.
@@ -53,6 +67,7 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(HttpSecurity httpSecurity, JwtDecoder keycloakJwtDecoder)
             throws Exception {
         List<String> publicUrls = new ArrayList<>(ALWAYS_PUBLIC_URLS);
+        publicUrls.add(PUBLIC_TICKET_URL);
         if (docsPublic) {
             publicUrls.addAll(DOC_URLS);
         }
