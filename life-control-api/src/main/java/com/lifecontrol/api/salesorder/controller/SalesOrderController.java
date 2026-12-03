@@ -3,12 +3,14 @@ package com.lifecontrol.api.salesorder.controller;
 import static com.lifecontrol.api.common.security.Roles.ADMIN;
 import static com.lifecontrol.api.common.security.Roles.SALES;
 
+import com.lifecontrol.api.salesorder.config.TicketProperties;
 import com.lifecontrol.api.salesorder.dto.ChargeSalesOrderRequest;
 import com.lifecontrol.api.salesorder.dto.SalesOrderItemRequest;
 import com.lifecontrol.api.salesorder.dto.SalesOrderItemResponse;
 import com.lifecontrol.api.salesorder.dto.SalesOrderRequest;
 import com.lifecontrol.api.salesorder.dto.SalesOrderResponse;
 import com.lifecontrol.api.salesorder.dto.UpdateSalesOrderStatusRequest;
+import com.lifecontrol.api.salesorder.service.ClaimQrSvg;
 import com.lifecontrol.api.salesorder.service.SalesOrderService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -21,6 +23,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -39,10 +42,18 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(name = "Sales Orders", description = "API for managing sales orders and their line items")
 public class SalesOrderController {
 
-    private final SalesOrderService salesOrderService;
+    /**
+     * The media type of the ticket's QR, stated as a string because {@code produces} takes one and the response
+     * has to state the same value: two literals would let the declared and the answered type drift apart.
+     */
+    private static final String CLAIM_QR_CONTENT_TYPE = "image/svg+xml";
 
-    public SalesOrderController(SalesOrderService salesOrderService) {
+    private final SalesOrderService salesOrderService;
+    private final TicketProperties ticketProperties;
+
+    public SalesOrderController(SalesOrderService salesOrderService, TicketProperties ticketProperties) {
         this.salesOrderService = salesOrderService;
+        this.ticketProperties = ticketProperties;
     }
 
     // ─── Sales Order CRUD ────────────────────────────────────────────────
@@ -67,6 +78,63 @@ public class SalesOrderController {
     })
     public ResponseEntity<SalesOrderResponse> getSalesOrderById(@PathVariable UUID id) {
         return ResponseEntity.ok(salesOrderService.getSalesOrderById(id));
+    }
+
+    /**
+     * The QR the printed ticket carries, so the customer can open the sale and claim the invoice online (S5, T8).
+     *
+     * <p><b>Why the API renders it.</b> The URL the code encodes is the server's to choose — the deployment's
+     * {@code app.ticket.public-base-url} plus this sale's company and claim token — so a client that rendered its
+     * own could point a printed ticket anywhere. The answer is an SVG because a ticket is printed: the vector scales
+     * to the printer's resolution instead of resampling a fixed-size bitmap.</p>
+     *
+     * <p><b>Why every cause of "no claim block" answers the same {@code 404}.</b> The screen fetches this image and
+     * prints the receipt with or without it, so the endpoint has exactly two outcomes: an image, or "this ticket has no
+     * claim block". The causes — the sale carries no token (it was created before {@code T4a}), the sale is not
+     * {@code COMPLETED} (the token exists from creation, and {@code T8}'s contract prints a ticket only for a charged
+     * sale) and this deployment has no public page ({@code app.ticket.public-base-url} is blank) — are not
+     * distinguished on purpose: a blank base URL is a deployment state rather than a fault, and the other two are the
+     * sale saying it has nothing to hand over. None of them is a {@code 500} and none of them is an empty image,
+     * because both of those are read by a person holding paper.</p>
+     *
+     * <p><b>Where the authorization comes from.</b> The role gate is the same annotation every other mapping on this
+     * controller carries, and the store and company scoping is {@link SalesOrderService#claimTicketOf}, which runs the
+     * same two steps as every id-addressed read here. A sale of another store therefore answers the {@code 403} the
+     * read, the edit, the charge and the delete of this controller already answer: one guard, one answer. An earlier
+     * draft answered {@code 404} here to hide the document's existence, and it was reversed — a second shape for one
+     * denial hides nothing, because the sibling {@code GET /{id}} names the same sale to the same caller with
+     * {@code 403}. The public surface ({@code T4b}) is the one that must not distinguish, because there the caller has
+     * no other door.</p>
+     *
+     * @param id the sale whose ticket is being printed
+     * @return the SVG, or {@code 404} when there is no claim block to print for this sale or this deployment
+     */
+    @GetMapping(value = "/{id}/claim-qr", produces = CLAIM_QR_CONTENT_TYPE)
+    @PreAuthorize("hasAnyRole('" + ADMIN + "','" + SALES + "')")
+    @Operation(
+            summary = "Render the claim QR of a printed ticket",
+            description =
+                    "Returns the QR a printed ticket carries, as an SVG document whose payload is this deployment's app.ticket.public-base-url followed by /factura/{companyId}/{claimToken}. The caller never states that URL, so a printed ticket cannot point somewhere the server did not choose. A sale that is not Completed, a sale created before the claim token existed and a deployment whose public base URL is blank answer 404: the ticket is printed without the claim block instead of with a link that opens nothing. A sale of another store answers what every other id-addressed path of this controller answers — 403 — because one guard has one answer here, and a second shape would name the same denial two ways.")
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "The claim QR as an SVG document"),
+        @ApiResponse(
+                responseCode = "403",
+                description = "The caller holds neither role, or the sale is another store's"),
+        @ApiResponse(
+                responseCode = "404",
+                description =
+                        "The sale is not Completed, the sale has no claim token, or this deployment states no public base URL")
+    })
+    public ResponseEntity<String> getClaimQr(@PathVariable UUID id) {
+        var ticket = salesOrderService.claimTicketOf(id);
+
+        if (!ticket.isClaimable() || !ticketProperties.isPresent()) {
+            return ResponseEntity.notFound().build();
+        }
+
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(CLAIM_QR_CONTENT_TYPE))
+                .body(ClaimQrSvg.render(ticketProperties.claimUrlOf(ticket.companyId(), ticket.claimToken())));
     }
 
     @PostMapping

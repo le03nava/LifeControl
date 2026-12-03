@@ -20,6 +20,7 @@ import com.lifecontrol.api.common.state.InvalidStatusTransitionException;
 import com.lifecontrol.api.exception.GlobalExceptionHandler;
 import com.lifecontrol.api.inventory.exception.InsufficientStockException;
 import com.lifecontrol.api.paymentmethod.exception.PaymentMethodNotFoundException;
+import com.lifecontrol.api.salesorder.config.TicketProperties;
 import com.lifecontrol.api.salesorder.dto.ChargeSalesOrderRequest;
 import com.lifecontrol.api.salesorder.dto.SalePaymentRequest;
 import com.lifecontrol.api.salesorder.dto.SalePaymentResponse;
@@ -43,7 +44,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.PageImpl;
@@ -73,7 +73,14 @@ class SalesOrderControllerTest {
     @Mock
     private SalesOrderService salesOrderService;
 
-    @InjectMocks
+    /**
+     * Built by hand instead of injected, because the second collaborator is a <b>record</b>.
+     *
+     * <p>{@code TicketProperties} is two fields and a concatenation; a mock of it would make this slice prove a
+     * stubbed URL rather than the one the endpoint assembles. Constructing the controller here keeps the real
+     * record in the path — with a base URL stated, since a slice that answers {@code 404} for every claim QR request
+     * (the blank default) would prove nothing about the mapping.</p>
+     */
     private SalesOrderController salesOrderController;
 
     private SalesOrderResponse testOrderResponse;
@@ -88,6 +95,8 @@ class SalesOrderControllerTest {
 
     @BeforeEach
     void setUp() {
+        salesOrderController =
+                new SalesOrderController(salesOrderService, new TicketProperties("https://factura.example.test"));
         mockMvc = MockMvcBuilders.standaloneSetup(salesOrderController)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setCustomArgumentResolvers(new PageableHandlerMethodArgumentResolver())

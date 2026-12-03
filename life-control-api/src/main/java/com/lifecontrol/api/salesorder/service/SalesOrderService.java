@@ -202,11 +202,34 @@ public class SalesOrderService {
 
     @Transactional(readOnly = true)
     public SalesOrderResponse getSalesOrderById(UUID id) {
-        var so = salesOrderRepository.findById(id).orElseThrow(() -> new SalesOrderNotFoundException(id));
-        // Addressing an order by id is addressing its store: the company-wide policy the row passed is not what
-        // decides whether THIS caller may read the document.
-        verifyStoreAccessOf(so);
-        return toResponse(so);
+        return toResponse(requireVisibleSalesOrder(id));
+    }
+
+    /**
+     * The values a printed ticket's QR is built from — the sale's company, its claim token and its state (T4, T8).
+     *
+     * <p><b>Why this is a service method and not a read of the response.</b> {@code SalesOrderResponse} states the
+     * token but not the company: a sale is addressed through its store, and adding a {@code companyId} to every
+     * sales-order answer to serve one endpoint would change a response every client already reads. The company is
+     * on the row this method already loads, so it is read there and nowhere else.</p>
+     *
+     * <p><b>What it deliberately does not do.</b> It does not decide whether the sale is claimable, and it does not
+     * know the public base URL: the state is reported as the row states it, a sale created before {@code T4a}
+     * answers a ticket with no token, and a deployment with no public page is configuration, not a fact about the
+     * sale. Both refusals belong to the endpoint that has to answer {@code 404} for them, so the one thing this
+     * method states is what the sale says.</p>
+     *
+     * @param id the sale to read
+     * @return the sale's company, its claim token — which may be absent — and its state
+     * @throws com.lifecontrol.api.salesorder.exception.SalesOrderNotFoundException when the sale does not exist or
+     *     belongs to another tenant, which the policy hides
+     * @throws org.springframework.security.access.AccessDeniedException when the caller holds no grant for the
+     *     sale's store — the same refusal every other id-addressed path on this controller answers
+     */
+    @Transactional(readOnly = true)
+    public ClaimTicket claimTicketOf(UUID id) {
+        var so = requireVisibleSalesOrder(id);
+        return new ClaimTicket(so.getCompanyId(), so.getClaimToken(), so.getStatus());
     }
 
     @Transactional
@@ -1083,6 +1106,26 @@ public class SalesOrderService {
      */
     private void verifyStoreAccessOf(SalesOrder so) {
         validateCompanyStoreExists(so.getCompanyStoreId());
+    }
+
+    /**
+     * The sale an id names, authorized for the caller, or a refusal — the step every id-addressed read shares.
+     *
+     * <p><b>Why it is one method.</b> Addressing an order by id is addressing its store: the company-wide policy
+     * the row passed is not what decides whether <b>this</b> caller may read the document. Every reader of one sale
+     * by id runs exactly these two steps in this order, so a second copy of them is how one path ends up admitting
+     * a document another path refuses.</p>
+     *
+     * @param id the sale to read
+     * @return the row, which the caller projects
+     * @throws SalesOrderNotFoundException when the row does not exist or another tenant owns it
+     * @throws org.springframework.security.access.AccessDeniedException when the caller holds no grant for the
+     *     sale's store
+     */
+    private SalesOrder requireVisibleSalesOrder(UUID id) {
+        var so = salesOrderRepository.findById(id).orElseThrow(() -> new SalesOrderNotFoundException(id));
+        verifyStoreAccessOf(so);
+        return so;
     }
 
     private void validateShiftExists(UUID id) {

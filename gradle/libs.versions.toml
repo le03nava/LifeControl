@@ -36,6 +36,7 @@ logbook = "4.2.0"
 keycloak-admin-client = "26.0.13"
 saxon-he = "13.1"
 spring-restdocs = "4.1.0"
+zxing = "3.5.4"
 
 [libraries]
 springdoc-openapi-starter-webmvc-ui = { module = "org.springdoc:springdoc-openapi-starter-webmvc-ui", version.ref = "springdoc" }
@@ -47,6 +48,10 @@ logbook-spring-boot-starter = { module = "org.zalando:logbook-spring-boot-starte
 keycloak-admin-client = { module = "org.keycloak:keycloak-admin-client", version.ref = "keycloak-admin-client" }
 saxon-he = { module = "net.sf.saxon:Saxon-HE", version.ref = "saxon-he" }
 spring-restdocs-mockmvc = { module = "org.springframework.restdocs:spring-restdocs-mockmvc", version.ref = "spring-restdocs" }
+# `core` only: it is the encoder (the `BitMatrix` and the QR layout) with no image codec and no `javax.imageio`
+# dependency, because the ticket's image is an SVG this tree writes itself. `zxing-javase` is the PNG/ImageIO
+# half and is deliberately absent.
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 
 [plugins]
 spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }

@@ -9,10 +9,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.handler;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.lifecontrol.api.accounting.catalog.StarterAccountingCatalogApplier;
+import com.lifecontrol.api.common.security.Roles;
 import com.lifecontrol.api.common.tenant.TenantScope;
 import com.lifecontrol.api.company.model.CompanyCountry;
 import com.lifecontrol.api.company.model.CompanyRegion;
@@ -48,6 +51,7 @@ import com.lifecontrol.api.salesorder.model.SalesOrderState;
 import com.lifecontrol.api.salesorder.repository.SalePaymentRepository;
 import com.lifecontrol.api.salesorder.repository.SalesOrderItemRepository;
 import com.lifecontrol.api.salesorder.repository.SalesOrderRepository;
+import com.lifecontrol.api.salesorder.service.ClaimQrProbe;
 import com.lifecontrol.api.shift.model.Shift;
 import com.lifecontrol.api.shift.repository.ShiftRepository;
 import com.lifecontrol.api.status.model.Status;
@@ -66,6 +70,7 @@ import com.lifecontrol.api.support.AbstractPostgresIntegrationTest;
 import com.lifecontrol.api.support.TenantFixtures;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -81,6 +86,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -94,6 +100,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import tools.jackson.databind.JsonNode;
@@ -6132,6 +6139,360 @@ class SalesOrderIntegrationTest extends AbstractPostgresIntegrationTest {
 
         /** The other company: its tenant id and the chain its principal's claims state. */
         private record OtherCompany(UUID companyId, StoreChain chain) {}
+    }
+
+    // ─── 5.y The ticket's QR (T8 of odd/tasks/sale-receiver-at-issue.md) ───
+
+    /**
+     * The public page the QR must open, stated by the class that proves the configured answer.
+     *
+     * <p>It is a host reserved for examples (RFC 2606), so a mistake here is visibly a fixture and never a real
+     * deployment whose tickets would be reprinted by a test.</p>
+     */
+    private static final String CLAIM_QR_BASE_URL = "https://factura.example.test";
+
+    /** The properties-file line that states it, in the shape {@code @TestPropertySource} takes. */
+    private static final String CLAIM_QR_BASE_URL_PROPERTY = "app.ticket.public-base-url=" + CLAIM_QR_BASE_URL;
+
+    /** The media type the endpoint answers, which is what makes the body renderable by an {@code <img>}. */
+    private static final String CLAIM_QR_CONTENT_TYPE = "image/svg+xml";
+
+    /**
+     * The QR the printed ticket carries (T8, S5): the API renders the image, the screen fetches it as a blob.
+     *
+     * <p><b>What is asserted, and what is not.</b> The promise is pinned from both ends. The image <b>is</b> a QR
+     * module grid — four light modules of quiet zone and three finder patterns, a shape no other 2-D code has — and it
+     * is a pure function of the sale, so one sale answers the same bytes twice while another sale answers different
+     * ones. Its payload is the configured base URL plus the sale's own company and token, and the test reads that
+     * payload back with {@code zxing}'s reader (the dependency the renderer already has, so no new artifact): the
+     * shape alone cannot tell a company id from a sale id, and the case that decodes the bytes it served is what
+     * makes a controller wired to the wrong identifier fail here instead of on a customer's phone.</p>
+     *
+     * <p><b>Why this class states the property instead of inheriting a default.</b> A blank base URL is the
+     * shipped default — a deployment with no public claim page yet — and it is pinned by
+     * {@link ClaimQrWithoutPublicPageTests} against the context that never states one. The two classes are the
+     * contract's two answers, so neither can pass while the other is broken.</p>
+     */
+    @Nested
+    @TestPropertySource(properties = CLAIM_QR_BASE_URL_PROPERTY)
+    @DisplayName("5.y The ticket's QR — the API renders it")
+    class ClaimQrTests {
+
+        @Test
+        @DisplayName("should answer 200 with an SVG that carries the module grid of a QR")
+        void claimQr_AnswersAnSvgModuleGrid() throws Exception {
+            var placed = completedOrder();
+
+            var response = mockMvc.perform(get("/api/sales-orders/{id}/claim-qr", placed.orderId())
+                            .with(scopedSalesJwt()))
+                    .andExpect(status().isOk())
+                    .andExpect(content().contentTypeCompatibleWith(CLAIM_QR_CONTENT_TYPE))
+                    .andReturn()
+                    .getResponse();
+
+            var svg = new String(response.getContentAsByteArray(), StandardCharsets.UTF_8);
+            assertThat(svg)
+                    .as("the answer is the image itself, not a JSON envelope around one")
+                    .startsWith("<?xml")
+                    .contains("<svg")
+                    .doesNotContain("href");
+            assertQrModuleGrid(svg);
+
+            // The payload, read back through a decoder: the string inside the image is the URL the contract names for
+            // *this* sale -- its company, never its id -- so a renderer wired to the wrong identifier fails here.
+            assertThat(ClaimQrProbe.payloadOf(svg))
+                    .as("the QR opens this deployment's claim page for this sale's company and token")
+                    .isEqualTo(CLAIM_QR_BASE_URL + "/factura/" + companyId + "/"
+                            + orderResponseOf(placed.orderId())
+                                    .path("claimToken")
+                                    .asText());
+        }
+
+        @Test
+        @DisplayName("should render one sale to the same bytes twice and another sale to different ones")
+        void claimQr_IsAFunctionOfTheSale() throws Exception {
+            var first = completedOrder();
+            var second = completedOrder();
+
+            var firstImage = claimQrOf(first.orderId());
+            var firstImageAgain = claimQrOf(first.orderId());
+            var secondImage = claimQrOf(second.orderId());
+
+            assertThat(firstImage)
+                    .as("the payload is the sale's own company and token, so two reads cannot differ")
+                    .isNotEmpty()
+                    .isEqualTo(firstImageAgain);
+            assertThat(secondImage)
+                    .as("two sales of one company carry different tokens, so their QR payloads differ")
+                    .isNotEmpty()
+                    .isNotEqualTo(firstImage);
+        }
+
+        @Test
+        @DisplayName("should answer 404 for a sale created before the token existed")
+        void claimQr_NoToken_IsNotFound() throws Exception {
+            var claimable = completedOrder();
+            var placed = completedOrder();
+            var cleared = inTransaction(() ->
+                    jdbcTemplate.update("UPDATE sales_orders SET claim_token = NULL WHERE id = ?", placed.orderId()));
+            assertThat(cleared)
+                    .as("the fixture cleared the row the endpoint will read")
+                    .isEqualTo(1);
+
+            // The control: the same endpoint answers an image for the sale next to it, so the 404 below is the
+            // missing token and not an endpoint that refuses everything.
+            assertThat(claimQrOf(claimable.orderId()))
+                    .as("a sale that carries its token is still claimable")
+                    .isNotEmpty();
+
+            mockMvc.perform(get("/api/sales-orders/{id}/claim-qr", placed.orderId())
+                            .with(scopedSalesJwt()))
+                    .andExpect(status().isNotFound());
+        }
+
+        @Test
+        @DisplayName(
+                "should answer 403 for a sale of another store, the same answer every id-addressed path of this controller gives")
+        void claimQr_AnotherStoresSale_IsForbidden() throws Exception {
+            var otherStoreId = secondStoreOfThisCompany();
+            var theOtherStoresCaller = salesJwtForStores(List.of(otherStoreId));
+            var theirs = placeCompletedSaleAtStore(otherStoreId, theOtherStoresCaller);
+
+            // One guard, one answer. A 404 here would be a second shape for the denial the read, the edit, the
+            // charge and the delete of this same controller answer with 403 -- and it would hide nothing, because
+            // the sibling `GET /{id}` names the same sale to the same caller with 403.
+            mockMvc.perform(get("/api/sales-orders/{id}/claim-qr", theirs).with(scopedSalesJwt()))
+                    .andExpect(status().isForbidden());
+
+            // The counterpart: the store that owns the sale still gets its image, so the refusal above is the
+            // scoping and not an endpoint that refuses to everyone.
+            mockMvc.perform(get("/api/sales-orders/{id}/claim-qr", theirs).with(theOtherStoresCaller))
+                    .andExpect(status().isOk());
+        }
+
+        @Test
+        @DisplayName("should refuse a caller that holds neither lc-admin nor lc-sales")
+        void claimQr_CallerWithoutTheRole_IsForbidden() throws Exception {
+            var placed = completedOrder();
+            // A caller whose tenancy claim covers the sale's store, so the store guard would admit it: the role
+            // gate is the only thing that can refuse this request, which is what makes the 403 attributable.
+            var tenantOnly = jwt().authorities(new SimpleGrantedAuthority("ROLE_" + Roles.COMPANY))
+                    .jwt(builder ->
+                            builder.claim("preferred_username", "viewer").claim("company_id", companyId.toString()));
+
+            mockMvc.perform(get("/api/sales-orders/{id}/claim-qr", placed.orderId())
+                            .with(tenantOnly))
+                    .andExpect(status().isForbidden());
+        }
+
+        @Test
+        @DisplayName("should answer 404 for a sale that was never charged, the answer a sale with no token gives")
+        void claimQr_NotCompleted_IsNotFound() throws Exception {
+            var uncharged = createOrder();
+            var control = completedOrder();
+
+            var draft = orderResponseOf(uncharged.orderId());
+            assertThat(draft.path("claimToken").asText())
+                    .as("the token exists from creation, so the token is not what refuses this sale")
+                    .hasSize(43);
+            assertThat(draft.path("statusName").asText())
+                    .as("a Draft sale was never charged, and `T8` prints a ticket only for a Completed one")
+                    .isEqualTo("Draft");
+
+            // The control: a charged sale of the same company answers an image, so the 404 below is the state of
+            // the sale and not an endpoint that refuses everything. The handler assertion separates "the endpoint
+            // answered 404" from "no mapping answers this path", which a missing route would also satisfy.
+            assertThat(claimQrOf(control.orderId()))
+                    .as("a charged sale is claimable")
+                    .isNotEmpty();
+
+            mockMvc.perform(get("/api/sales-orders/{id}/claim-qr", uncharged.orderId())
+                            .with(scopedSalesJwt()))
+                    .andExpect(status().isNotFound())
+                    .andExpect(handler().methodName("getClaimQr"));
+        }
+
+        /**
+         * A sale walked to {@code Completed} through the status chain, which books nothing.
+         *
+         * <p>The chain is the document's own way to its terminal success and the ticket is what is under test, so
+         * the stock a real charge would move is deliberately not part of the fixture. Every case that expects an
+         * image starts here, because {@code T8}'s contract prints a ticket only for a charged sale.</p>
+         */
+        private PlacedOrder completedOrder() throws Exception {
+            var placed = createOrder();
+            completeOrder(placed.orderId());
+            return placed;
+        }
+
+        /** A sale of another store walked to {@code Completed} by the principal that holds that store. */
+        private UUID placeCompletedSaleAtStore(UUID storeId, RequestPostProcessor principal) throws Exception {
+            var orderId = placeSaleAtStore(storeId, principal);
+            for (var statusId : List.of(activeStatusId, pendingStatusId, completedStatusId)) {
+                mockMvc.perform(patch("/api/sales-orders/{id}/status", orderId)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(new UpdateSalesOrderStatusRequest(statusId)))
+                                .with(principal))
+                        .andExpect(status().isOk());
+            }
+            return orderId;
+        }
+
+        /** The image's bytes, as the screen receives them: the whole body, never a parsed envelope. */
+        private byte[] claimQrOf(UUID orderId) throws Exception {
+            return mockMvc.perform(
+                            get("/api/sales-orders/{id}/claim-qr", orderId).with(scopedSalesJwt()))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsByteArray();
+        }
+
+        /** A second store of this company, so a case can own a sale the caller's own scope does not reach. */
+        private UUID secondStoreOfThisCompany() {
+            return TenantFixtures.inTenant(companyId, () -> {
+                var zone = companyStoreRepository
+                        .findById(companyStoreId)
+                        .orElseThrow()
+                        .getCompanyZone();
+                return companyStoreRepository.findByCompanyZoneId(zone.getId()).stream()
+                        .filter(candidate -> !candidate.getId().equals(companyStoreId))
+                        .findFirst()
+                        .orElseGet(() -> companyStoreRepository.save(CompanyStore.builder()
+                                .companyZone(zone)
+                                .storeName("Claim QR Other Store")
+                                .enabled(true)
+                                .build()))
+                        .getId();
+            });
+        }
+
+        /** A counter sale with no lines at a store the given principal holds. */
+        private UUID placeSaleAtStore(UUID storeId, RequestPostProcessor principal) throws Exception {
+            var request = new SalesOrderRequest(null, storeId, null, "user123", List.of());
+            var body = mockMvc.perform(post("/api/sales-orders")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request))
+                            .with(principal))
+                    .andExpect(status().isCreated())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString();
+            return UUID.fromString(objectMapper.readTree(body).path("id").asText());
+        }
+    }
+
+    /**
+     * The shipped default: a deployment with no public claim page, where the ticket is printed without the block.
+     *
+     * <p>This class states no {@code app.ticket.public-base-url} and therefore runs against the context that never
+     * set one, which is the whole point: the property's default is blank and {@link ClaimQrTests} proves the other
+     * answer. The sale in the case below <b>has</b> a token and belongs to the caller, so the 404 is attributable to
+     * the blank base URL and not to the two other causes that answer the same way.</p>
+     */
+    @Nested
+    @DisplayName("5.y The ticket's QR — a deployment with no public page")
+    class ClaimQrWithoutPublicPageTests {
+
+        @Test
+        @DisplayName("should answer 404 for a claimable sale while the base URL is blank")
+        void blankBaseUrl_Answers404() throws Exception {
+            var placed = createOrder();
+            completeOrder(placed.orderId());
+            assertThat(orderResponseOf(placed.orderId()).path("claimToken").asText())
+                    .as("the sale is claimable and the caller's, so only the blank base URL can refuse it")
+                    .hasSize(43);
+
+            // The handler assertion is what separates "the endpoint answered 404" from "no mapping answers this
+            // path", which is the shape a missing route would take and would make this case pass for free.
+            mockMvc.perform(get("/api/sales-orders/{id}/claim-qr", placed.orderId())
+                            .with(scopedSalesJwt()))
+                    .andExpect(status().isNotFound())
+                    .andExpect(handler().methodName("getClaimQr"));
+        }
+    }
+
+    /** The SVG's {@code viewBox}, which the renderer states in QR modules: one unit is one module. */
+    private static final Pattern CLAIM_QR_VIEW_BOX = Pattern.compile("viewBox=\"0 0 (\\d+) (\\d+)\"");
+
+    /** One horizontal run of dark modules, the shape the renderer writes instead of a rectangle per module. */
+    private static final Pattern CLAIM_QR_DARK_RUN = Pattern.compile("M(\\d+) (\\d+)h(\\d+)v1H\\1z");
+
+    /** The four light modules a QR needs on every side before a reader can lock onto it. */
+    private static final int CLAIM_QR_QUIET_ZONE = 4;
+
+    /**
+     * Asserts the shape of the image: a square module grid, a quiet zone and three finder patterns.
+     *
+     * <p>These are properties of every QR and of nothing else, which is why they pin the renderer without a golden
+     * file: a golden image would fail on a zxing upgrade that changed nothing the contract promises, and it would
+     * pass on a renderer that emitted the same bytes for every sale.</p>
+     */
+    private static void assertQrModuleGrid(String svg) {
+        var viewBox = CLAIM_QR_VIEW_BOX.matcher(svg);
+        assertThat(viewBox.find())
+                .as("the viewBox is stated in modules, so the image scales without resampling when printed")
+                .isTrue();
+        var columns = Integer.parseInt(viewBox.group(1));
+        var rows = Integer.parseInt(viewBox.group(2));
+        assertThat(rows).as("a QR module grid is square").isEqualTo(columns);
+
+        var dark = new boolean[rows][columns];
+        var runs = CLAIM_QR_DARK_RUN.matcher(svg);
+        var darkModules = 0;
+        while (runs.find()) {
+            var column = Integer.parseInt(runs.group(1));
+            var row = Integer.parseInt(runs.group(2));
+            var length = Integer.parseInt(runs.group(3));
+            assertThat(row).as("a dark run stays inside the grid").isLessThan(rows);
+            assertThat(column + length).as("a dark run stays inside the grid").isLessThanOrEqualTo(columns);
+            for (var module = column; module < column + length; module++) {
+                dark[row][module] = true;
+                darkModules++;
+            }
+        }
+        assertThat(darkModules)
+                .as("an image with no dark module is not a QR, and a solid black square is not scannable")
+                .isPositive()
+                .isLessThan(rows * columns);
+
+        assertQuietZone(dark);
+        // The three finder patterns are what a reader finds the code by, and their position is fixed by the spec.
+        assertFinderPatternAt(dark, CLAIM_QR_QUIET_ZONE, CLAIM_QR_QUIET_ZONE);
+        assertFinderPatternAt(dark, CLAIM_QR_QUIET_ZONE, columns - CLAIM_QR_QUIET_ZONE - 7);
+        assertFinderPatternAt(dark, rows - CLAIM_QR_QUIET_ZONE - 7, CLAIM_QR_QUIET_ZONE);
+    }
+
+    /** Every module of the four outermost rings is light: the quiet zone no reader can do without. */
+    private static void assertQuietZone(boolean[][] dark) {
+        var rows = dark.length;
+        var columns = dark[0].length;
+        for (var row = 0; row < rows; row++) {
+            for (var column = 0; column < columns; column++) {
+                var inTheQuietZone = row < CLAIM_QR_QUIET_ZONE
+                        || row >= rows - CLAIM_QR_QUIET_ZONE
+                        || column < CLAIM_QR_QUIET_ZONE
+                        || column >= columns - CLAIM_QR_QUIET_ZONE;
+                if (inTheQuietZone) {
+                    assertThat(dark[row][column])
+                            .as("module (%d,%d) is inside the quiet zone and must be light", row, column)
+                            .isFalse();
+                }
+            }
+        }
+    }
+
+    /** A 7x7 finder pattern: a dark ring, a light ring, and a dark 3x3 core. */
+    private static void assertFinderPatternAt(boolean[][] dark, int top, int left) {
+        for (var row = 0; row < 7; row++) {
+            for (var column = 0; column < 7; column++) {
+                var onTheRing = row == 0 || row == 6 || column == 0 || column == 6;
+                var inTheCore = row >= 2 && row <= 4 && column >= 2 && column <= 4;
+                assertThat(dark[top + row][left + column])
+                        .as("module (%d,%d) of the finder pattern at (%d,%d)", row, column, top, left)
+                        .isEqualTo(onTheRing || inTheCore);
+            }
+        }
     }
 
     /**

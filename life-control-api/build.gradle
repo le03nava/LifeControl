@@ -83,6 +83,11 @@ dependencies {
     // Mozilla Public License 2.0 — file-level copyleft, no obligation on this tree's own sources — and carries
     // `org.xmlresolver:xmlresolver` transitively.
     implementation libs.saxon.he
+    // The QR the printed ticket carries (T8 of odd/tasks/sale-receiver-at-issue.md). `core` and not `javase`: it
+    // answers the `BitMatrix` whose modules are written as SVG paths in `salesorder.service.ClaimQrSvg`, and the
+    // PNG/ImageIO half would answer a raster format this endpoint does not serve. Apache-2.0, no transitive image
+    // codec.
+    implementation libs.zxing.core
     runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
