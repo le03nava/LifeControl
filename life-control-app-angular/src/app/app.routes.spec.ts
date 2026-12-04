@@ -74,6 +74,34 @@ describe('app.routes', () => {
     });
   });
 
+  describe('the printed ticket page', () => {
+    const printedTicketPath = 'factura/:companyId/:claimToken';
+
+    it('is declared above the wildcard, so a ticket URL opens the page and not NotFound', () => {
+      const printedTicket = routes.findIndex((r) => r.path === printedTicketPath);
+      const wildcard = routes.findIndex((r) => r.path === '**');
+
+      expect(printedTicket).toBeGreaterThanOrEqual(0);
+      expect(wildcard).toBeGreaterThanOrEqual(0);
+      expect(printedTicket).toBeLessThan(wildcard);
+      expect(routes[printedTicket]?.loadComponent).toBeDefined();
+    });
+
+    it('declares no guard, because a ticket holder has no session to redirect into Keycloak', () => {
+      const printedTicket = routes.find((r) => r.path === printedTicketPath);
+
+      expect(printedTicket).toBeDefined();
+      expect(printedTicket?.canActivate).toBeUndefined();
+      expect(printedTicket?.canMatch).toBeUndefined();
+    });
+
+    it('carries the flag the shell reads to render without header, footer and chrome', () => {
+      const printedTicket = routes.find((r) => r.path === printedTicketPath);
+
+      expect(printedTicket?.data).toEqual({ publicPage: true });
+    });
+  });
+
   it('should gate the reports route on lc-admin with the lazy feature behind it', () => {
     const reportsRoute = routes.find((r) => r.path === 'reports');
 

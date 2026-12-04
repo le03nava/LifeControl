@@ -1,11 +1,17 @@
 <div class="app-layout">
-  <header app-header></header>
+  @if (!publicPage()) {
+    <header app-header></header>
+  }
+
   <main class="main-content">
     <router-outlet />
   </main>
-  <footer app-footer></footer>
 
-  <app-loading-indicator />
+  @if (!publicPage()) {
+    <footer app-footer></footer>
 
-  <app-notification-toast />
+    <app-loading-indicator />
+
+    <app-notification-toast />
+  }
 </div>

@@ -86,6 +86,28 @@ export const routes: Routes = [
     loadComponent: () => import('@shared/ui/unauthorized').then((m) => m.Unauthorized),
   },
   {
+    // The page a printed ticket's QR opens (`S4`–`S6`, `T3` of `odd/tasks/public-invoicing-page.md`).
+    //
+    // **Public by absence**: no `canActivate` here, because `keycloakRoleGuard` is the only thing that redirects
+    // to Keycloak and the visitor holding a ticket has no session to redirect *into*. The bearer interceptor
+    // already sends a tokenless request untouched, so the absence is the whole mechanism — adding a guard is
+    // what would close the page, and its absence is what a reviewer can see.
+    //
+    // `data.publicPage` is what the shell reads to render this route **alone**: no header, no footer, no toast and
+    // no global loading chrome. The flag lives on the route declaration and not on a second layout tree, so every
+    // authenticated route keeps the shell it already had.
+    //
+    // Declared **above** `**`: below it, a ticket URL would open `NotFound` and the QR on the paper would print a
+    // dead link.
+    path: 'factura/:companyId/:claimToken',
+    loadComponent: () =>
+      import('@features/public-invoicing/pages/ticket-invoice/ticket-invoice').then(
+        (m) => m.TicketInvoice,
+      ),
+    data: { publicPage: true },
+    title: 'Factura en línea',
+  },
+  {
     path: '**',
     loadComponent: () => import('@shared/ui/not-found').then((m) => m.NotFound),
   },
