@@ -3,8 +3,8 @@
 **Repository**: LifeControl — `life-control-api` (an unauthenticated ticket surface and a claim-scoped stamping entry) and `life-control-app-angular` (the page at `/factura/:companyId/:token`) · `odd/tasks/`
 **Worktree**: `~/workspace/LifeControl-worktrees/feat-public-invoicing-page`, branch `feat/public-invoicing-page`, cut from `origin/main` @ `e086002d`
 **Issue**: #1078 (`enhancement`, `status:approved`)
-**Status**: deferred — this record specifies `T4b` of `odd/tasks/sale-receiver-at-issue.md`. Two of its three slices exist: the public read (`T1`, in `main` as PR #1079) and the claim-scoped stamping entry (`T2`). What remains is the page (`T3`) at `/factura/:companyId/:claimToken`, and until it lands the unit is not usable end to end — the ticket's QR opens two endpoints that nothing renders. The cut-off window (`T5`), the monthly global invoice (`T6`) and the takedown (`T7`) are not this unit and stay `deferred` in the parent record.
-**Created**: 2026-12-03 · **Risk**: items 1 and 2. Item 1 because the unit's second half stamps a CFDI — an irreversible document with the authority — from a request that carries no session; item 2 because it opens an unauthenticated path into a tenant-armed schema (`sales_orders` armed by `V65`, `fiscal_document*` by `V108:218-220`), where the tenant comes from the path and nothing else. Both halves answer with refusals before the first write, never with a cleanup after it.
+**Status**: implemented — this record specifies `T4b` of `odd/tasks/sale-receiver-at-issue.md`, and all three of its slices exist: the public read (`T1`, in `main` as PR #1079), the claim-scoped stamping entry (`T2`, in `main` as PR #1080) and the page (`T3`) at `/factura/:companyId/:claimToken`, which is this record's third pull request. Nothing of this unit remains. The cut-off window (`T5`), the monthly global invoice (`T6`) and the takedown (`T7`) are not this unit and stay `deferred` in the parent record.
+**Created**: 2026-12-03 · **Risk**: items 1, 2 and 3. Item 1 because the unit stamps a CFDI — an irreversible document with the authority — from a request that carries no session. Item 2 because it opens an unauthenticated path into a tenant-armed schema (`sales_orders` armed by `V65`, `fiscal_document*` by `V108:218-220`), where the tenant comes from the path and nothing else. Item 3 because `T3` changes the application shell and the routing table, which every other screen renders through. All three answer with refusals before the first write, never with a cleanup after it, and each was verified independently.
 
 ## Objective
 
@@ -39,7 +39,7 @@ Quoted verbatim. The Spanish is the requester's own, typos included, and is not 
 | --- | --- | --- | --- |
 | `T1` | `S4`, `S5` | **The public read.** A `claimToken` finder on `SalesOrderRepository`; a public controller under `/api/public/companies/{companyId}/tickets/{token}` answering the sale's minimal summary (order number, date, status, currency, subtotal, discount, tax, rounding, total — no items, no payments) plus whether the sale already declares a receiver, never who; the whole use case inside `TenantScope.with(pathCompanyId)`; `/api/public/**` added to the single security chain's public list; `RateLimitFilter` admitting the public path with a bucket keyed by client IP; and the gateway's own half — `api-gateway/.../routes/Routes.java:49-76` lists every proxied prefix and has no `/api/public/**`, while `api-gateway/.../config/SecurityConfig.java:70` ends in `.anyRequest().authenticated()`, so the path is unreachable from a browser until both change. Unknown token, sale of another company, sale of another status → the answers the record states. | PR #1079 |
 | `T2` | `S4`, `S6` | **The claim-scoped stamping entry.** A named entry in the fiscal service that stamps on behalf of a ticket: no store gate, `issued_by` written from a stated claim actor rather than from a claim that does not exist, the receiver accepted only inline (a `customerId` in a public body is a 400), and the `claim_token` as the idempotency key so a second `POST` answers the document instead of stamping a second one. The authenticated endpoint keeps its store gate and its `issued_by` byte for byte. | PR #1080 |
-| `T3` | `S6`, `S7` | **The page.** `/factura/:companyId/:claimToken` declared before `**` and outside the auth guard, rendering the summary with `MoneyPipe` and the sale's currency, the five fiscal fields, the issue action and the stamped result; a refused or expired ticket states why instead of rendering an empty form. | — |
+| `T3` | `S6`, `S7` | **The page.** `/factura/:companyId/:claimToken` declared before `**` and outside the auth guard, rendering the summary with `MoneyPipe` and the sale's currency, the five fiscal fields, the issue action and the stamped result; a refused or expired ticket states why instead of rendering an empty form. | PR #1081 |
 | `V` | all | **Verification.** An independent verifier over the three slices (risk items 1 and 2), plus `./gradlew test` in `life-control-api` and `npm run test:coverage:check` in `life-control-app-angular`. Verdict per `S#`. | — |
 
 ## Log
@@ -150,3 +150,98 @@ errors, 0 skipped** in 1204 classes, with `spotlessCheck spotbugsMain` clean. Th
 which measured the slice before the verification. The slice now spans **888 authored lines** across its first three
 commits plus the correction commit for these four findings, and the last of them — the digest — is the only one that
 changed behaviour rather than evidence.
+
+**L12 (2026-12-04) — `T3` is written: the page, and the six things its row leaves open.** (a) **The shell is skipped
+by the route's own `data`, not by a layout parent route.** `app.html` mounts `app-header` for every route, and that
+header's `ngOnInit` issues an authenticated `GET /api/companies` on mount and paints a Login button — so a public page
+inside the shell fetches with no session and shows chrome that is not the visitor's. A layout route is the tidier
+model and would move every existing path into a children array: the whole routing table, shared by twenty screens
+this slice does not touch, for one page. The gate is `showShell = <the first navigation has settled> && <the matched
+route does not declare publicPage>`, and the outlet stays outside the conditionals so a navigation across the
+boundary never rebuilds it. **The first version of this was wrong, and this record said so before the code did**: it
+seeded the flag from `router.routerState.snapshot.root` at construction and its own comment claimed that prevented
+the flash. It did not — `ApplicationRef` runs its first `tick()` before the bootstrap listener starts the initial
+navigation, so that snapshot holds no matched chain and a direct load of a ticket URL painted header, footer and a
+`GET /api/companies` with no session for as long as the lazy chunk took to arrive. The independent verifier measured
+it (`F1` of `L13`), which is the only reason it is not shipping. This is
+**risk item 3** and is stated as such: the shell is shared code that behaviour nobody asked about also uses, which is
+why it went in its own commit and through an independent verifier. (b) **The five facts are the page's own rule**, not
+`fiscal-profile-complete.ts`: that one treats "nothing stated" as a cash customer — right for an operator, false for a
+claim — and omits the RFC. (c) **`receiverDeclared: true` hides the form and posts no body**, and the action stays
+visible: the API's writer invoices the sale's own customer, and hiding the action too would leave the visitor with
+nothing to issue. The sentence says the invoice goes to the already-declared receiver and never names who, because
+the summary sends *that* one exists and not who. (d) **The CFDI is a download, never rendered**, and a replay is a
+success with its own sentence — `stampedByThisAttempt: false` is not a failure. (e) **The read's `404` is a state**, so
+both calls carry `SKIP_ERROR_NOTIFICATION`: the global interceptor toasts every `HttpErrorResponse` and a toast for the
+ticket's own state is wrong. Nothing is suppressed app-wide. (f) **`"expired"` in the row has no counterpart in the
+API.** No contract expires a token — `T5`, the cut-off window, is a different unit — so an expired or refused ticket
+is the same single `404` state and the page renders that one sentence. That is a narrowing of the row's wording, not
+of its intent, and it is written here instead of being discovered later.
+
+**Measured for `T3`, and by whom.** The output of the slice's worker: the RED was the feature not existing plus three
+real assertion failures in the routes spec (`expected -1 to be greater than or equal to 0`, `expected undefined to be
+deeply equal { publicPage: true }`), then green after implementation with four cases fixed on their own causes — the
+shell spec was matching the page's own `<header>`, the spec's `DatePipe` had no locale data, the replay copy disagreed
+with the assertion, and an empty-bodied `400` fell through the shared fallback. After `L13`'s fix, the final numbers:
+`npm run lint` passes; `npm test` is **221 files / 4470 tests, 0 failed**; `npm run test:coverage:check` passes with
+statements **87.61%**, branches **86.69%**, functions **81.68%** and lines **90.38%**. Per file: `public-invoice.service`
+and `receiver-facts` 100% on all four; `app.ts` 14/14 lines and 14/14 branches, `app.html` 9/9 and 4/4; the page
+component **90/94 lines (95.74%)** with branches 53/60, its template 110/112 (98.21%). `npm run build` completes with
+the pre-existing `bundle initial exceeded maximum budget` warning: the base commit `56c80c63` was measured in a scratch
+copy at **900.25 kB**, already over by 245 bytes, the page took it to 900.98 kB and `L13` to **901.17 kB** — the
+warning predates the slice, `angular.json` is not in the diff, and no budget was widened. The uncovered lines are
+named rather than rounded off: `ticket-invoice.ts` 182 (`submit`'s second-call guard), 229 (`downloadXml`'s early
+return), 247 (the download `catch`) and 304 (the shared fallback for a status that is not 400/404/409/429); its
+template 3 and 118 (the loading paragraph and the download-failure paragraph); and seven zero-count branches, the
+`?? ''` path-param fallbacks among them. The earlier figures this entry carried were taken from the tree before
+`L13` and were wrong in two directions: they counted 12 page cases where there are 19, and named `reload()` as
+uncovered when it is covered and missed four lines that are not.
+
+**The slice states its own size.** 1981 authored lines in seven commits, and the shape is the cut: the shell change with
+its spec (risk item 3, alone), the wire model with the calls and the five-fact rule (417), the page with its template
+and styles (658), the page's cases, the shell's cases, this record, and then `L13`'s fix (198) as its own commit for
+the same reason the shell went alone. One commit is over the ~400-line budget and the reason is not padding: a screen's
+component, template and styles are one artifact a reviewer reads together, and cutting the styles out of it would be
+a smaller diff and a worse read.
+
+**L13 (2026-12-04) — the verifier found that the shell painted first, and the fix is two facts instead of one.** `F1`
+was not a nit. The first version seeded the public flag from `router.routerState.snapshot.root` at construction and
+asserted, in a comment and in `L12(a)`, that this kept the operator's chrome off a ticket page. It did not:
+`ApplicationRef._loadComponent` runs its first `tick()` **before** the `APP_BOOTSTRAP_LISTENER` where the router
+starts its initial navigation (`INITIAL_NAVIGATION` default 1 is non-blocking), so at that tick the snapshot has no
+matched chain, `declaresPublicPage` answered false for every URL, and a direct load of `/factura/...` rendered
+`header[app-header]`, `footer[app-footer]` and `app-notification-toast` — and fired the header's authenticated
+`GET /api/companies` with no token — for as long as the lazy chunk took. The chrome went away on `NavigationEnd`. The
+verifier measured it with a probe that found the header present and the request issued; the record is corrected where
+it claimed otherwise, which is the part worth keeping: a comment that states a property nobody measured is a claim,
+not a fact.
+
+**The fix, and why there is no smaller one.** `showShell` is now `<the first navigation has settled> && <the matched
+route does not declare publicPage>`. Both halves are necessary: the route flag cannot answer before the router has
+matched anything, and "settled" alone cannot tell a public page from an operator's screen. The alternatives were
+examined and rejected on measurement, not taste: at that tick `router.routerState.snapshot.root` has no chain,
+`router.url` is `/`, `getCurrentNavigation()` is null and no event has fired, so the only route-derived answer is "not
+matched yet"; a browser-URL check is the path literal the route flag exists to avoid, and matching the URL against the
+config is something the router does not expose before it navigates. **The cost, stated:** a normal screen's chrome now
+appears with the first `NavigationEnd` instead of one frame earlier. That is not a visible regression — before that
+navigation the outlet renders nothing, so the chrome used to appear alone on an empty screen and now appears with it.
+
+**What the verifier also found, and what each answer was.** `F3`: the read's `429` fell into the shared "unexpected
+error" copy while the stamp's had its own sentence, so the claim "each refusal has the page's own copy" was one state
+too broad — the read now answers with the same constant the stamp uses. `F5`: the object URL was revoked in the same
+task as the click, which WebKit has historically treated as an aborted download — it is revoked one task later.
+`F2`: the crossing and the bootstrap tick had no case; there are three now, and the bootstrap one is the RED the fix
+was written against. `F4`: the counts in `L12` were wrong and are corrected above. `F6`: the page reads its parameters
+from `route.snapshot` once, so a same-config navigation to another ticket would keep the old token — no in-app link
+does that, and it is recorded rather than fixed, because the fix would be a subscription this page does not need.
+Two things the verifier asked for and could not delete are gone: its scratch copy under `/tmp`, and the symlink inside
+it that a `rm -rf` must not follow.
+
+**What the verifier confirmed, so it is not re-litigated.** The POST body is exactly the five facts (`ticket-invoice.ts`)
+and no `customerId`; the wire model has no `customerId` member at all; `receiverDeclared` renders one sentence and no
+identity; no amount is summed in the browser; `SKIP_ERROR_NOTIFICATION` sits on the two calls only and
+`error-interceptor.ts` is untouched; both components are standalone and `OnPush` with `toSignal`/`takeUntilDestroyed`
+and no `any`; and four mutation probes each failed exactly one case — removing the five-fact guard, the
+`receiverDeclared` branch, the `404` branch, and the route flag each broke its own assertion and nothing else. That
+last part is the real answer to "would the tests notice", and it is the reason this slice is not merely covered but
+held.
