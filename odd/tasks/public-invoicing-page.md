@@ -39,7 +39,7 @@ Quoted verbatim. The Spanish is the requester's own, typos included, and is not 
 | --- | --- | --- | --- |
 | `T1` | `S4`, `S5` | **The public read.** A `claimToken` finder on `SalesOrderRepository`; a public controller under `/api/public/companies/{companyId}/tickets/{token}` answering the sale's minimal summary (order number, date, status, currency, subtotal, discount, tax, rounding, total — no items, no payments) plus whether the sale already declares a receiver, never who; the whole use case inside `TenantScope.with(pathCompanyId)`; `/api/public/**` added to the single security chain's public list; `RateLimitFilter` admitting the public path with a bucket keyed by client IP; and the gateway's own half — `api-gateway/.../routes/Routes.java:49-76` lists every proxied prefix and has no `/api/public/**`, while `api-gateway/.../config/SecurityConfig.java:70` ends in `.anyRequest().authenticated()`, so the path is unreachable from a browser until both change. Unknown token, sale of another company, sale of another status → the answers the record states. | PR #1079 |
 | `T2` | `S4`, `S6` | **The claim-scoped stamping entry.** A named entry in the fiscal service that stamps on behalf of a ticket: no store gate, `issued_by` written from a stated claim actor rather than from a claim that does not exist, the receiver accepted only inline (a `customerId` in a public body is a 400), and the `claim_token` as the idempotency key so a second `POST` answers the document instead of stamping a second one. The authenticated endpoint keeps its store gate and its `issued_by` byte for byte. | PR #1080 |
-| `T3` | `S6`, `S7` | **The page.** `/factura/:companyId/:claimToken` declared before `**` and outside the auth guard, rendering the summary with `MoneyPipe` and the sale's currency, the five fiscal fields, the issue action and the stamped result; a refused or expired ticket states why instead of rendering an empty form. | — |
+| `T3` | `S6`, `S7` | **The page.** `/factura/:companyId/:claimToken` declared before `**` and outside the auth guard, rendering the summary with `MoneyPipe` and the sale's currency, the five fiscal fields, the issue action and the stamped result; a refused or expired ticket states why instead of rendering an empty form. | this pull request |
 | `V` | all | **Verification.** An independent verifier over the three slices (risk items 1 and 2), plus `./gradlew test` in `life-control-api` and `npm run test:coverage:check` in `life-control-app-angular`. Verdict per `S#`. | — |
 
 ## Log
@@ -150,3 +150,43 @@ errors, 0 skipped** in 1204 classes, with `spotlessCheck spotbugsMain` clean. Th
 which measured the slice before the verification. The slice now spans **888 authored lines** across its first three
 commits plus the correction commit for these four findings, and the last of them — the digest — is the only one that
 changed behaviour rather than evidence.
+
+**L12 (2026-12-04) — `T3` is written: the page, and the six things its row leaves open.** (a) **The shell is skipped
+by the route's own `data`, not by a layout parent route.** `app.html` mounts `app-header` for every route, and that
+header's `ngOnInit` issues an authenticated `GET /api/companies` on mount and paints a Login button — so a public page
+inside the shell fetches with no session and shows chrome that is not the visitor's. A layout route is the tidier
+model and would move every existing path into a children array: the whole routing table, shared by twenty screens
+this slice does not touch, for one page. The flag is `data: { publicPage: true }`, read from the deepest active
+route, and the outlet stays outside the conditionals so a navigation across the boundary never rebuilds it. This is
+**risk item 3** and is stated as such: the shell is shared code that behaviour nobody asked about also uses, which is
+why it went in its own commit and through an independent verifier. (b) **The five facts are the page's own rule**, not
+`fiscal-profile-complete.ts`: that one treats "nothing stated" as a cash customer — right for an operator, false for a
+claim — and omits the RFC. (c) **`receiverDeclared: true` hides the form and posts no body**, and the action stays
+visible: the API's writer invoices the sale's own customer, and hiding the action too would leave the visitor with
+nothing to issue. The sentence says the invoice goes to the already-declared receiver and never names who, because
+the summary sends *that* one exists and not who. (d) **The CFDI is a download, never rendered**, and a replay is a
+success with its own sentence — `stampedByThisAttempt: false` is not a failure. (e) **The read's `404` is a state**, so
+both calls carry `SKIP_ERROR_NOTIFICATION`: the global interceptor toasts every `HttpErrorResponse` and a toast for the
+ticket's own state is wrong. Nothing is suppressed app-wide. (f) **`"expired"` in the row has no counterpart in the
+API.** No contract expires a token — `T5`, the cut-off window, is a different unit — so an expired or refused ticket
+is the same single `404` state and the page renders that one sentence. That is a narrowing of the row's wording, not
+of its intent, and it is written here instead of being discovered later.
+
+**Measured for `T3`, and by whom.** The output of the slice's worker: the RED was the feature not existing plus three
+real assertion failures in the routes spec (`expected -1 to be greater than or equal to 0`, `expected undefined to be
+deeply equal { publicPage: true }`), then green after implementation with four cases fixed on their own causes — the
+shell spec was matching the page's own `<header>`, the spec's `DatePipe` had no locale data, the replay copy disagreed
+with the assertion, and an empty-bodied `400` fell through the shared fallback. `npm run lint` passes; `npm test` is
+**221 files / 4466 tests, 0 failed**; `npm run test:coverage:check` passes with statements **87.45%**, branches
+**86.64%**, functions **81.66%** and lines **90.27%**, and the new files carry 100% each except the page component and
+its template, which are 95.95/87.5/100/95.65 and 96.68/90.9/100/98.14. `npm run build` completes with the pre-existing
+`bundle initial exceeded maximum budget` warning: the worker measured the base commit `56c80c63` in a scratch copy at
+900.25 kB, already over by 245 bytes, and this slice takes it to 900.98 kB, so the warning predates the page and no
+budget was widened. Four branches of the page component are uncovered on purpose and named: the defensive form-group
+path, `reload()` with nothing failed, the download `catch`, and a non-`HttpErrorResponse` refusal.
+
+**The slice states its own size.** 1758 authored lines in five commits, and the shape is the cut: the shell change with
+its two specs (risk item 3, alone), the wire model with the calls and the five-fact rule (417), the page with its
+template and styles (658), the page's twelve cases (414), and the shell's own spec. One commit is over the ~400-line
+budget and the reason is not padding: a screen's component, template and styles are one artifact a reviewer reads
+together, and cutting the styles out of it would be a smaller diff and a worse read.
