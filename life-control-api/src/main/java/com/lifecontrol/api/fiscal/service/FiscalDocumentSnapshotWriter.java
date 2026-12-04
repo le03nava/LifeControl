@@ -249,6 +249,25 @@ public class FiscalDocumentSnapshotWriter {
      */
     @Transactional
     public FiscalDocumentDraft createDraft(UUID salesOrderId, String attemptKey, FiscalReceiverRequest receiver) {
+        return createDraft(salesOrderId, attemptKey, receiver, null);
+    }
+
+    /**
+     * Writes the {@code DRAFT} document for one attempt, stating <b>who</b> issued it when the entry names an actor.
+     *
+     * <p><b>Why the actor is a parameter and not a second reading of the request.</b> {@code issued_by} is
+     * {@code NOT NULL} ({@code V108}) and is the audit trail of who asked for the document, which an operator's own
+     * claims answer. A printed ticket's claim has neither a {@code sub} nor a {@code preferred_username} — the caller
+     * has no session at all — and inventing one would write a row nobody can stand behind. The entry that knows which
+     * ticket it is therefore states the actor, and {@code null} keeps the previous answer byte for byte: the
+     * request's {@code sub}, then its {@code preferred_username}, then the refusal that says neither arrived.</p>
+     *
+     * @param statedActor who issues, as the calling entry states it; {@code null} means "read it from the request",
+     *     which is every caller that has one
+     */
+    @Transactional
+    public FiscalDocumentDraft createDraft(
+            UUID salesOrderId, String attemptKey, FiscalReceiverRequest receiver, String statedActor) {
         var key = requireAttemptKey(salesOrderId, attemptKey);
         var sale = salesOrderRepository
                 .findById(salesOrderId)
@@ -276,7 +295,7 @@ public class FiscalDocumentSnapshotWriter {
         requireIssuer(company);
         var lines = snapshotLines(sale);
 
-        var document = writeDocument(sale, company, documentReceiver, key);
+        var document = writeDocument(sale, company, documentReceiver, key, statedActor);
         writeLines(document, lines);
 
         logger.info(
@@ -791,7 +810,8 @@ public class FiscalDocumentSnapshotWriter {
      * later slice can state it. The total is the parts' sum because the document has no rounding term
      * ({@code L9}(g)) — see the class javadoc.</p>
      */
-    private FiscalDocument writeDocument(SalesOrder sale, Company company, Customer customer, String attemptKey) {
+    private FiscalDocument writeDocument(
+            SalesOrder sale, Company company, Customer customer, String attemptKey, String statedActor) {
         var subtotal = sale.getSubtotal();
         var discount = sale.getDiscountTotal();
         var taxTransferred = sale.getTaxTotal();
@@ -804,7 +824,7 @@ public class FiscalDocumentSnapshotWriter {
         document.setSourceId(sale.getId());
         document.setStatus(FiscalDocument.STATUS_DRAFT);
         document.setAttemptKey(attemptKey);
-        document.setIssuedBy(requireActor(currentUserContext));
+        document.setIssuedBy(actorOf(statedActor));
         document.setReceptorRfc(customer.getRfc());
         document.setReceptorName(customer.getLegalName());
         document.setReceptorRegimen(customer.getRegimenFiscal());
@@ -907,6 +927,18 @@ public class FiscalDocumentSnapshotWriter {
         }
         throw new IllegalStateException("A fiscal document states who issued it, and this request carries neither "
                 + "a `sub` nor a `preferred_username` claim.");
+    }
+
+    /**
+     * Who issued the document: the actor the calling entry stated, or the request's own claims.
+     *
+     * <p>The override is checked first and never merged with the claims: an entry that states an actor states it
+     * <b>instead of</b> reading one, because the request it serves has none. A blank stated actor is treated as no
+     * statement — an empty string is not an actor, the same way {@code FiscalReceiverRequest} treats a blank fact.
+     * </p>
+     */
+    private String actorOf(String statedActor) {
+        return StringUtils.hasText(statedActor) ? statedActor : requireActor(currentUserContext);
     }
 
     /** Whether a refusal is the attempt key's, read from the driver's message and never assumed. */

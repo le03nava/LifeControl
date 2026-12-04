@@ -105,6 +105,9 @@ public class FiscalDocumentStamper {
     /** {@code c_ObjetoImp} {@code 01}: not subject, so the concept states no tax node and needs no mapping. */
     private static final String TAX_OBJECT_NOT_SUBJECT = "01";
 
+    /** The prefix a claim's actor carries, so {@code issued_by} names the ticket and not a username it lacks. */
+    private static final String CLAIM_ACTOR_PREFIX = "ticket:";
+
     /** The builder's column name in a refusal, so the message names the column and not a rule. */
     private static final String SAT_IMPUESTO_COLUMN = "sat_impuesto";
 
@@ -242,12 +245,63 @@ public class FiscalDocumentStamper {
         // written or sent to the authority on that path (S4 of odd/tasks/fiscal-document-cross-store-authz.md).
         storeScope.verifyAccessOfSale(sale);
 
+        return stampOf(sale, attemptKey, receiver, null);
+    }
+
+    /**
+     * Stamps one attempt of one sale <b>on behalf of the printed ticket that carries it</b> ({@code T2}, {@code S4}
+     * and {@code S6} of {@code odd/tasks/public-invoicing-page.md}).
+     *
+     * <p><b>Why this entry has no store gate, and why that is not an exemption.</b> The gate answers "may this
+     * caller act on this store", and the caller of a printed ticket is nobody: there is no session, no store claim
+     * and no operator to authorize. What it holds is a 256-bit bearer secret that names exactly one sale inside one
+     * stated company, so the credential itself is the whole entitlement, and the entry that verifies it — the public
+     * service, which resolves the sale <b>by that token under that company</b> — is what stands in the gate's place.
+     * The bound is the lazy one, not the tight one: a caller who cannot name a sale cannot reach this method with
+     * one, because the sale id never arrives from the request, only from the row the token resolved.</p>
+     *
+     * <p><b>Everything else is the same path.</b> The replay read, the single-stamped-document guard, the draft the
+     * snapshot writer owns and the provider call are {@link #stampOf}'s body, shared with the counter entry, so
+     * "a second POST answers the document" and "an invoiced sale is never stamped twice" are one implementation and
+     * not two that could drift. The one thing this entry states of its own is the actor: a claim has no subject, so
+     * the document records {@code ticket:<salesOrderId>} — which ticket asked — instead of inventing a username.
+     * </p>
+     *
+     * @param salesOrderId the sale the resolving entry read <b>through the token</b>, never one the request names
+     * @param attemptKey the attempt this stamp answers under, derived by the resolving entry from the ticket it
+     *     verified — a digest, never the credential itself, so a second request for the same paper answers the same
+     *     key and a double click, a retried request or a refreshed page finds the document instead of stamping a
+     *     second one
+     * @param receiver the receiver the ticket holder states, which the writer validates, applies only to a sale that
+     *     names no customer, and refuses when it contradicts the sale's own
+     * @return the stamped document and the bytes the provider returned
+     */
+    @Transactional
+    public FiscalDocumentStamp stampOnBehalfOfTicket(
+            UUID salesOrderId, String attemptKey, FiscalReceiverRequest receiver) {
+        var sale = salesOrderRepository
+                .findById(salesOrderId)
+                .orElseThrow(() -> new FiscalSaleNotFoundException(salesOrderId));
+
+        return stampOf(sale, attemptKey, receiver, claimActorOf(sale));
+    }
+
+    /**
+     * One attempt of one sale, from the loaded row to the provider call — the body both entries share.
+     *
+     * <p><b>The order is the rule.</b> The replay is answered before the single-stamped-document guard and before
+     * every catalog is read; the guard runs before the draft is asked for and therefore before the authority is
+     * called; and {@code statedActor} only reaches the row, never a decision. Moving any of those three is what this
+     * method exists to keep in one place.</p>
+     */
+    private FiscalDocumentStamp stampOf(
+            SalesOrder sale, String attemptKey, FiscalReceiverRequest receiver, String statedActor) {
         // Normalized the same way the snapshot writer normalizes it before writing, because the replay is a read
         // of that written value: a padded key that the writer trimmed would otherwise look like a second attempt
         // of the sale and be refused as one, which is the idempotency inverted.
         var key = attemptKey == null ? null : attemptKey.trim();
         var recorded = fiscalDocumentRepository.findByCompanyIdAndSourceTypeAndSourceIdAndAttemptKey(
-                sale.getCompanyId(), SOURCE_TYPE, salesOrderId, key);
+                sale.getCompanyId(), SOURCE_TYPE, sale.getId(), key);
         if (recorded.isPresent()
                 && FiscalDocument.STATUS_STAMPED.equals(recorded.get().getStatus())) {
             return replay(recorded.get());
@@ -258,8 +312,21 @@ public class FiscalDocumentStamper {
         // The draft is the writer's, never a second set of its rules: a fresh key writes one and a replayed key
         // answers with the draft it wrote before, so this call is where S11's "the same attempt never stamps
         // twice" is enforced one state before the stamp itself.
-        var draft = snapshotWriter.createDraft(salesOrderId, key, receiver);
+        var draft = snapshotWriter.createDraft(sale.getId(), key, receiver, statedActor);
         return stampDraft(sale, draft);
+    }
+
+    /**
+     * The actor a claim states: <b>which ticket</b> asked, because the caller is nobody the claims can name.
+     *
+     * <p>{@code fiscal_document.issued_by} is {@code NOT NULL} ({@code V108}) and it is the audit trail of who asked
+     * for the document, so the value has to answer that question even here. It does not answer "which username",
+     * because there is none; it answers "this sale's printed ticket", which is exactly the caller and is resolvable
+     * back to the sale. A second column would be a second place where one fact lives, so the prefix is the whole
+     * mechanism.</p>
+     */
+    static String claimActorOf(SalesOrder sale) {
+        return CLAIM_ACTOR_PREFIX + sale.getId();
     }
 
     // ─── the stamp ─────────────────────────────────────────────────────────────────────────────────────
