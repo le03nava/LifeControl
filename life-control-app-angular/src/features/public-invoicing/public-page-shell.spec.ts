@@ -1,8 +1,9 @@
 import { Component, provideZonelessChangeDetection, signal } from '@angular/core';
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideHttpClient, withXhr } from '@angular/common/http';
 import { provideLocationMocks } from '@angular/common/testing';
-import { provideRouter, Router } from '@angular/router';
+import { provideRouter, Router, RouterOutlet } from '@angular/router';
 import { KEYCLOAK_EVENT_SIGNAL, KeycloakEventType } from 'keycloak-angular';
 import Keycloak from 'keycloak-js';
 import { of } from 'rxjs';
@@ -64,11 +65,41 @@ describe('the application shell on the public page', () => {
     const router = TestBed.inject(Router);
 
     await router.navigateByUrl(url);
+    await settle(fixture);
+
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  /** One change-detection cycle plus the microtasks it schedules. */
+  async function settle(fixture: ComponentFixture<App>): Promise<void> {
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
+  }
 
-    return fixture.nativeElement as HTMLElement;
+  /** The shell's own elements, as the attributes its markup carries: `app.html` has to name them. */
+  function shellPresence(dom: HTMLElement): {
+    header: Element | null;
+    footer: Element | null;
+    toast: Element | null;
+  } {
+    return {
+      header: dom.querySelector('header[app-header]'),
+      footer: dom.querySelector('footer[app-footer]'),
+      toast: dom.querySelector('app-notification-toast'),
+    };
+  }
+
+  /** The outlet the routed pages render into, as the directive instance and the element it lives on. */
+  function outletOf(fixture: ComponentFixture<App>): {
+    directive: RouterOutlet;
+    element: HTMLElement;
+  } {
+    const found = fixture.debugElement.query(By.directive(RouterOutlet));
+    return {
+      directive: found.componentInstance as RouterOutlet,
+      element: found.nativeElement as HTMLElement,
+    };
   }
 
   describe('on the printed ticket page', () => {
@@ -94,12 +125,60 @@ describe('the application shell on the public page', () => {
       const dom = await renderAt(`/factura/${COMPANY_ID}/${CLAIM_TOKEN}`);
 
       expect(dom.querySelector('app-ticket-invoice')).not.toBeNull();
-      // The shell's own elements, as the attributes its markup carries: the page has a `<header>` of its own.
-      expect(dom.querySelector('header[app-header]')).toBeNull();
-      expect(dom.querySelector('footer[app-footer]')).toBeNull();
-      expect(dom.querySelector('app-notification-toast')).toBeNull();
+      expect(shellPresence(dom)).toEqual({ header: null, footer: null, toast: null });
       // The outlet itself stays: it is the one the routed page renders into.
       expect(dom.querySelector('router-outlet')).not.toBeNull();
+    });
+
+    /**
+     * The bootstrap tick, which is the tick `ApplicationRef._loadComponent` runs **before** the bootstrap listener
+     * that starts the initial navigation. In it the router has matched nothing, so every answer derived from the
+     * matched routes is a false negative — and a shell painted here is an operator's header on the ticket's page,
+     * with its authenticated reads firing for a visitor who has no session.
+     */
+    it('paints none of the shell in the bootstrap tick, before the router has matched anything', async () => {
+      const fixture = TestBed.createComponent(App);
+
+      // Exactly one tick: the one the root component's first render is.
+      fixture.detectChanges();
+
+      const dom = fixture.nativeElement as HTMLElement;
+      expect(shellPresence(dom)).toEqual({ header: null, footer: null, toast: null });
+      // The outlet is still there, so the router can activate into it as soon as it matches.
+      expect(dom.querySelector('router-outlet')).not.toBeNull();
+    });
+
+    it('crosses the boundary in one session without rebuilding the outlet', async () => {
+      const fixture = TestBed.createComponent(App);
+      const router = TestBed.inject(Router);
+      const dom = (): HTMLElement => fixture.nativeElement as HTMLElement;
+
+      await router.navigateByUrl('/');
+      await settle(fixture);
+      expect(shellPresence(dom()).header).not.toBeNull();
+      const atHome = outletOf(fixture);
+
+      await router.navigateByUrl(`/factura/${COMPANY_ID}/${CLAIM_TOKEN}`);
+      await settle(fixture);
+      expect(dom().querySelector('app-ticket-invoice')).not.toBeNull();
+      expect(shellPresence(dom())).toEqual({ header: null, footer: null, toast: null });
+      const atTicket = outletOf(fixture);
+
+      await router.navigateByUrl('/');
+      await settle(fixture);
+      expect(shellPresence(dom())).toEqual({
+        header: expect.anything(),
+        footer: expect.anything(),
+        toast: expect.anything(),
+      });
+      const backAtHome = outletOf(fixture);
+
+      // The chrome coming and going must not touch the outlet: it sits outside every conditional, so the same
+      // directive and the same element are still the ones rendering the pages.
+      expect(atTicket.directive).toBe(atHome.directive);
+      expect(backAtHome.directive).toBe(atHome.directive);
+      expect(atTicket.element).toBe(atHome.element);
+      expect(backAtHome.element).toBe(atHome.element);
     });
   });
 
@@ -122,9 +201,23 @@ describe('the application shell on the public page', () => {
       const dom = await renderAt('/');
 
       expect(dom.querySelector('.stub-page')).not.toBeNull();
-      expect(dom.querySelector('header[app-header]')).not.toBeNull();
-      expect(dom.querySelector('footer[app-footer]')).not.toBeNull();
-      expect(dom.querySelector('app-notification-toast')).not.toBeNull();
+      expect(shellPresence(dom)).toEqual({
+        header: expect.anything(),
+        footer: expect.anything(),
+        toast: expect.anything(),
+      });
+    });
+
+    it('paints none of the shell before the router has settled a navigation there either', async () => {
+      const fixture = TestBed.createComponent(App);
+
+      fixture.detectChanges();
+
+      expect(shellPresence(fixture.nativeElement as HTMLElement)).toEqual({
+        header: null,
+        footer: null,
+        toast: null,
+      });
     });
   });
 });

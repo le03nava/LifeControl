@@ -1,5 +1,5 @@
 <div class="app-layout">
-  @if (!publicPage()) {
+  @if (showShell()) {
     <header app-header></header>
   }
 
@@ -7,7 +7,7 @@
     <router-outlet />
   </main>
 
-  @if (!publicPage()) {
+  @if (showShell()) {
     <footer app-footer></footer>
 
     <app-loading-indicator />

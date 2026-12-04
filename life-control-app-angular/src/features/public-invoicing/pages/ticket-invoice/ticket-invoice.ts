@@ -106,10 +106,22 @@ export class TicketInvoice {
 
   readonly loading = computed(() => this.ticketResource.isLoading());
 
-  /** The read failure that is a failure — anything but the `404` the service already turned into `null`. */
+  /**
+   * The read failure that is a failure — anything but the `404` the service already turned into `null`.
+   *
+   * The quota is the one status the page owns words for on **both** of its calls: a visitor who hit it while the
+   * ticket was still loading is waiting on the same limit the stamp's sentence explains, so the read answers with
+   * that same sentence instead of the shared "unexpected error" fallback.
+   */
   readonly readFailure = computed<string | null>(() => {
     const failure = this.ticketResource.error();
-    return failure === undefined ? null : httpErrorMessage(failure);
+    if (failure === undefined) {
+      return null;
+    }
+
+    return failure instanceof HttpErrorResponse && failure.status === 429
+      ? TOO_MANY_REQUESTS
+      : httpErrorMessage(failure);
   });
 
   /** The ticket's own state: the read said there is nothing to invoice, or the stamp said it too late. */
@@ -236,8 +248,11 @@ export class TicketInvoice {
         'No se pudo entregar el archivo al navegador. Volvé a intentar la descarga.',
       );
     } finally {
-      if (objectUrl !== null) {
-        URL.revokeObjectURL(objectUrl);
+      // WebKit has aborted downloads whose object URL was revoked in the same task as the click, so the handle is
+      // given back only once the current task — and everything the click scheduled in it — is over.
+      const created = objectUrl;
+      if (created !== null) {
+        setTimeout(() => URL.revokeObjectURL(created), 0);
       }
     }
   }

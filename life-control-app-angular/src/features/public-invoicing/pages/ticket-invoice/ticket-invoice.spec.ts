@@ -10,6 +10,9 @@ import type { PublicInvoice, PublicTicketSummary } from '../../models/public-inv
 const COMPANY_ID = 'c0a80101-0000-4000-8000-000000000001';
 const CLAIM_TOKEN = 'ticket-token-abc';
 const OBJECT_URL = 'blob:factura-ticket';
+/** The one sentence the page owns for the quota (`429`), whichever of its two calls hits it. */
+const TOO_MANY_REQUESTS_COPY =
+  'Hicimos demasiados intentos seguidos. Esperá unos segundos y volvé a intentar.';
 const XML_BODY = '<?xml version="1.0"?><cfdi:Comprobante Folio="V-000123" />';
 
 const FACTS = {
@@ -124,6 +127,11 @@ describe('TicketInvoice', () => {
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
+  }
+
+  /** Waits one macrotask, which is the boundary the object URL's revoke is deferred past. */
+  function nextTask(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, 0));
   }
 
   function host(): HTMLElement {
@@ -293,6 +301,10 @@ describe('TicketInvoice', () => {
       expect(await handed.text()).toBe(XML_BODY);
       expect(clickedAnchors).toHaveLength(1);
       expect(clickedAnchors[0]?.download).toBe('factura-V-000123.xml');
+      // WebKit has aborted downloads whose object URL was revoked in the same task as the click, so the handle is
+      // given back only after the current task ends — and never before the click reached the browser.
+      expect(revokeObjectURL).not.toHaveBeenCalled();
+      await nextTask();
       expect(revokeObjectURL).toHaveBeenCalledWith(OBJECT_URL);
       // The document is a download, not a page: its markup is nowhere in the rendered text.
       expect(text()).not.toContain('cfdi:Comprobante');
@@ -402,7 +414,18 @@ describe('TicketInvoice', () => {
       await fillTheFiveFacts();
       await click('issue-invoice');
 
-      expect(byTestId('stamp-failure')?.textContent).toContain('Esperá');
+      expect(byTestId('stamp-failure')?.textContent).toContain(TOO_MANY_REQUESTS_COPY);
+    });
+
+    it('gives the read the same quota sentence the stamp owns, not the shared fallback', async () => {
+      readTicket.mockReturnValue(throwError(() => apiFailure(429, '')));
+
+      await render();
+
+      const refusal = byTestId('read-failure')?.textContent ?? '';
+      expect(refusal).toContain(TOO_MANY_REQUESTS_COPY);
+      expect(refusal).not.toContain('Ocurrió un error inesperado');
+      expect(byTestId('receiver-form')).toBeNull();
     });
 
     it('shows the read failure it cannot explain as the ticket state, and retries on demand', async () => {
