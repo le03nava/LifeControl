@@ -3,7 +3,7 @@
 **Repository**: LifeControl — `life-control-api` (an unauthenticated ticket surface and a claim-scoped stamping entry) and `life-control-app-angular` (the page at `/factura/:companyId/:token`) · `odd/tasks/`
 **Worktree**: `~/workspace/LifeControl-worktrees/feat-public-invoicing-page`, branch `feat/public-invoicing-page`, cut from `origin/main` @ `e086002d`
 **Issue**: #1078 (`enhancement`, `status:approved`)
-**Status**: deferred — this record specifies `T4b` of `odd/tasks/sale-receiver-at-issue.md`, and none of it is written. What remains is the three slices under `## Tasks`: the public read, the claim-scoped stamping entry, and the page. The cut-off window (`T5`), the monthly global invoice (`T6`) and the takedown (`T7`) are not this unit and stay `deferred` in the parent record.
+**Status**: deferred — this record specifies `T4b` of `odd/tasks/sale-receiver-at-issue.md`. Two of its three slices exist: the public read (`T1`, in `main` as PR #1079) and the claim-scoped stamping entry (`T2`). What remains is the page (`T3`) at `/factura/:companyId/:claimToken`, and until it lands the unit is not usable end to end — the ticket's QR opens two endpoints that nothing renders. The cut-off window (`T5`), the monthly global invoice (`T6`) and the takedown (`T7`) are not this unit and stay `deferred` in the parent record.
 **Created**: 2026-12-03 · **Risk**: items 1 and 2. Item 1 because the unit's second half stamps a CFDI — an irreversible document with the authority — from a request that carries no session; item 2 because it opens an unauthenticated path into a tenant-armed schema (`sales_orders` armed by `V65`, `fiscal_document*` by `V108:218-220`), where the tenant comes from the path and nothing else. Both halves answer with refusals before the first write, never with a cleanup after it.
 
 ## Objective
@@ -38,7 +38,7 @@ Quoted verbatim. The Spanish is the requester's own, typos included, and is not 
 | ID | Spec | What it is | Commit |
 | --- | --- | --- | --- |
 | `T1` | `S4`, `S5` | **The public read.** A `claimToken` finder on `SalesOrderRepository`; a public controller under `/api/public/companies/{companyId}/tickets/{token}` answering the sale's minimal summary (order number, date, status, currency, subtotal, discount, tax, rounding, total — no items, no payments) plus whether the sale already declares a receiver, never who; the whole use case inside `TenantScope.with(pathCompanyId)`; `/api/public/**` added to the single security chain's public list; `RateLimitFilter` admitting the public path with a bucket keyed by client IP; and the gateway's own half — `api-gateway/.../routes/Routes.java:49-76` lists every proxied prefix and has no `/api/public/**`, while `api-gateway/.../config/SecurityConfig.java:70` ends in `.anyRequest().authenticated()`, so the path is unreachable from a browser until both change. Unknown token, sale of another company, sale of another status → the answers the record states. | PR #1079 |
-| `T2` | `S4`, `S6` | **The claim-scoped stamping entry.** A named entry in the fiscal service that stamps on behalf of a ticket: no store gate, `issued_by` written from a stated claim actor rather than from a claim that does not exist, the receiver accepted only inline (a `customerId` in a public body is a 400), and the `claim_token` as the idempotency key so a second `POST` answers the document instead of stamping a second one. The authenticated endpoint keeps its store gate and its `issued_by` byte for byte. | — |
+| `T2` | `S4`, `S6` | **The claim-scoped stamping entry.** A named entry in the fiscal service that stamps on behalf of a ticket: no store gate, `issued_by` written from a stated claim actor rather than from a claim that does not exist, the receiver accepted only inline (a `customerId` in a public body is a 400), and the `claim_token` as the idempotency key so a second `POST` answers the document instead of stamping a second one. The authenticated endpoint keeps its store gate and its `issued_by` byte for byte. | this pull request |
 | `T3` | `S6`, `S7` | **The page.** `/factura/:companyId/:claimToken` declared before `**` and outside the auth guard, rendering the summary with `MoneyPipe` and the sale's currency, the five fiscal fields, the issue action and the stamped result; a refused or expired ticket states why instead of rendering an empty form. | — |
 | `V` | all | **Verification.** An independent verifier over the three slices (risk items 1 and 2), plus `./gradlew test` in `life-control-api` and `npm run test:coverage:check` in `life-control-app-angular`. Verdict per `S#`. | — |
 
@@ -63,3 +63,51 @@ Quoted verbatim. The Spanish is the requester's own, typos included, and is not 
 **One pin added after the fact, stated as such.** The rate limiter's admission of `/api/public/companies/` was implemented before it had a case, so `shouldNotFilter_PublicTicketPath_WhenEnabled` in `RateLimitFilterTest` **pins** the rule instead of driving it. Its RED was never observed, and no evidence is claimed for one: what was observed is the 401 that opened the slice, which is the refusal the missing admission produced.
 
 **L7 (2026-12-03) — `T1` closes as one commit on `feat/public-invoicing-page`, and the slice states its own size instead of being measured after the fact.** 13 files, **529 authored changed lines**: 468 of code and tests plus 61 of this record, which travels in the pull request that carries the work. Over the ~400-line budget by 129, and the number has a reason rather than a defence: 87 of those lines are the completed-sale fixture the slice could not avoid — a lineless created sale is `DRAFT` and unchargeable, so the token cases need a sale with a real line driven to `COMPLETED` through the suite's own charge helper. The rest is one controller, one DTO, one service, one finder, two security chains, one filter, two properties and three tests. **Delivery**: this is pull request **1 of 3** (`S7`); the unit is not usable end to end until `T3` lands, which `L4` already states as the accepted cost. **The commit is cited as the pull request it becomes, never as a hash**: the first draft of this entry named one, and a `--amend` immediately rewrote it — a SHA that still resolves as an object while no longer naming the branch's commit is exactly the citation this repository refuses, so the `T1` row below is filled from the pull request, not from the log.
+
+**L9 (2026-12-04) — `T2` is written, and the five decisions its row does not state.** (a) **The write is a `POST` on
+the read's own path** (`/api/public/companies/{companyId}/tickets/{token}`) and not a deeper `/invoice` segment. Both
+security chains admit that path as a single-segment pattern without narrowing the method, so the write travels the
+door the read already opened and **no permit was widened**; a deeper path would have needed a second entry in two
+chains, and a segment spent on a verb is a segment the next verb can reuse. (b) **The store gate is skipped, and what
+replaces it is the credential.** The gate answers "may this caller act on this store" and there is no caller: the
+token names exactly one sale inside one stated company, the service resolves the sale **by that token under that
+company**, and the sale id the stamper receives comes from the row and never from the request. (c) **`issued_by`
+names the ticket** (`ticket:<salesOrderId>`) because a claim has neither a `sub` nor a `preferred_username`, and a
+column nobody can stand behind is worse than one that answers "which ticket asked". The seam is a parameter on the
+snapshot writer, checked before the claims and never merged with them, so the authenticated path still writes the
+operator byte for byte. (d) **The already-invoiced `409` is restated for this path.** The guard is the counter's — one
+`requireNoOtherStamp`, before the authority is called — but its sentence names the existing document and its fiscal
+UUID, which an operator may read and an anonymous ticket holder may not; the public entry catches that refusal and
+answers `409` about the **sale** and stops there. (e) **The test class commits on purpose.** The public entry opens
+its own transaction (the scope must exist when the boundary begins), so a test transaction would make the seeded sale
+invisible to it: the fixture seeds inside a `TransactionTemplate` that commits, every armed-table read goes through
+`TenantFixtures.inTenant`, and the class deletes its own document tree on the way out. What that costs is stated
+rather than discovered: a committed document is permanent and pins the sale lines it names, so the teardown deletes
+by `company_id` through the container superuser with `session_replication_role = replica` — the mechanism
+`TenantFixtures.deleteBook` and `deleteStockLedger` already use — and a wider `WHERE` would be visible in review.
+
+**L10 (2026-12-04) — what was measured for `T2`, and by whom.** The RED came first and it was the right red: the five
+new cases answered **5/5 at 405** before the handler existed. After it: the new class is **5 tests, 0 failures**, the
+focused fiscal set is **254 tests, 0 failures, 0 errors, 0 skipped** across 43 classes — including the pins that the
+authenticated path and the store gate did not move (`Fiscal document issue (#927)` 15/15, `Cross-store authorization
+of the fiscal surface` 11/11, `Fiscal document snapshot writer` 31/31, `Fiscal stamp attempt` 8/8, the two
+cancellation and reprint suites, `FiscalProviderFailure*`, `RateLimitFilterTest` 16/16 and `SecurityConfigAccessTest`
+8/8) — and the whole module is **5351 tests, 0 failures, 0 errors, 0 skipped** in 1204 classes, with
+`spotlessCheck spotbugsMain` clean. The worker that ran the gate found the one defect the parent's own run had not:
+because the class commits, two cases collided on `uq_fiscal_document_uuid_fiscal` (the double's fixed UUID is
+unique table-wide) and 102 sibling cases failed deleting `sales_order_items` against
+`fiscal_document_line_sales_order_item_id_fkey`. The fix is in the fixture (a teardown that removes this class's own
+tree), not in a weakened assertion, and the pair `PublicTicketInvoicingHttpIntegrationTest` +
+`SalesOrderIntegrationTest` was run together to prove the order-independence — 107 tests, 0 failures.
+
+**The slice states its own size.** 881 authored changed lines, cut into three commits so each one is a unit a
+reviewer can read alone: the production code (417), the test class (413) and this record (43). The production half is
+over the ~400-line budget by 17, and the reason is the seam rather than padding: the stated actor crosses two classes
+(the snapshot writer and the stamper), the two refusals are two files because one is the entry's shape rule and the
+other restates a counter refusal for an anonymous caller, and the controller's own javadoc carries the three
+decisions a reader would otherwise have to infer from the diff.
+
+**One build break, stated as such.** The first version of the controller's javadoc wrote the wildcard path literally
+(`/api/public/companies/*/tickets/*`), and the `*/` inside it closed the block comment: 17 compile errors, none of
+which pointed at the comment. The path is now described in prose. It is recorded because a reviewer diffing this
+slice would not see the cause and would see only the fix.
