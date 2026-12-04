@@ -27,6 +27,10 @@ import org.springframework.security.web.access.intercept.RequestAuthorizationCon
  * - Requires JWT authentication for all /api/** endpoints
  * - Ends the chain closed: a path outside `/api/**` and `/actuator/**` is refused instead of being
  *   anonymous by omission
+ * - Permits the printed ticket's path (`/api/public/companies/{companyId}/tickets/{token}`) before
+ *   `/api/**` requires authentication: the token on the paper is the credential, and the pattern is a
+ *   single segment deep so a second public endpoint has to be declared here rather than inheriting the
+ *   open door
  * - Keeps `/error` reachable
  * - Allows public access to actuator health endpoints
  * - Restricts other actuator endpoints (e.g. /actuator/prometheus) to internal
@@ -41,6 +45,22 @@ import org.springframework.security.web.access.intercept.RequestAuthorizationCon
 @EnableMethodSecurity
 @EnableConfigurationProperties(SecurityAccessProperties.class)
 public class SecurityConfig {
+
+    /**
+     * The ticket path a printed sale's QR opens, and the one public entrance into a tenant's data.
+     *
+     * <p><b>It is stated as a pattern and not as {@code /api/public/**}, because opening a namespace is how a
+     * second endpoint becomes public without anyone deciding it.</b> The wildcards are single segments: the company
+     * is a UUID and the token is the 43 characters {@code V116} stores, so nothing deeper or shorter reaches a
+     * handler and a new public surface has to be added here, in this list, to exist.</p>
+     *
+     * <p><b>The token is the credential.</b> The caller holding a printed ticket has no session and no store scope:
+     * the sale is the one that token names, inside the company the path names, and the service opens that tenant's
+     * scope itself. What a bearer secret buys is the minimal summary — no line items, no payments and no receiver's
+     * identity — so this entry authorizes the token and nothing else, and a sale of another company or in another
+     * state answers the same {@code 404} an unknown token does.</p>
+     */
+    private static final List<String> PUBLIC_TICKET_URLS = List.of("/api/public/companies/*/tickets/*");
 
     /**
      * Paths that answer the ERROR dispatch. Spring Security filters it on Boot 3+/Security 6+, so
@@ -92,6 +112,7 @@ public class SecurityConfig {
         var tenantScopeFilter = new TenantScopeFilter(currentUserContext);
 
         var publicUrls = new ArrayList<>(ALWAYS_PUBLIC_URLS);
+        publicUrls.addAll(PUBLIC_TICKET_URLS);
         if (docsPublic) {
             publicUrls.addAll(DOC_URLS);
         }

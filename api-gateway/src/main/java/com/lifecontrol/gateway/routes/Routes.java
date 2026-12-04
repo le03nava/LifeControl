@@ -68,6 +68,9 @@ public class Routes {
                 .route(RequestPredicates.path("/api/product-variants/**"), HandlerFunctions.http())
                 .route(RequestPredicates.path("/api/variants/**"), HandlerFunctions.http())
                 .route(RequestPredicates.path("/api/profile/**"), HandlerFunctions.http())
+                // The printed ticket's public read. Listed without a token because the path is opened by
+                // the gateway's security chain too: a route is what makes a public endpoint reachable.
+                .route(RequestPredicates.path("/api/public/**"), HandlerFunctions.http())
                 .route(RequestPredicates.path("/api/store-areas/**"), HandlerFunctions.http())
                 .route(RequestPredicates.path("/api/store-zones/**"), HandlerFunctions.http())
                 .route(RequestPredicates.path("/api/store-locations/**"), HandlerFunctions.http())
