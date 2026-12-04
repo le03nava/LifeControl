@@ -111,3 +111,42 @@ decisions a reader would otherwise have to infer from the diff.
 (`/api/public/companies/*/tickets/*`), and the `*/` inside it closed the block comment: 17 compile errors, none of
 which pointed at the comment. The path is now described in prose. It is recorded because a reviewer diffing this
 slice would not see the cause and would see only the fix.
+
+**L11 (2026-12-04) — the independent verdict on `T2`, and the four findings it produced.** The verifier read this
+record and judged `S4` **pass** (the tenant comes from the path and the sale id from the row the token resolved — no
+request field names a sale, a store or a company) and `S6` **pass**, with no blockers on any of its nine checks and
+`spotlessCheck` clean. It then measured four holes, all of them in the slice's evidence rather than in its behaviour,
+and the first one was a hole in the code's only guard:
+
+- **`F1`, and it is the one that mattered.** Deleting `requireInlineReceiver` left the suite at **5/5 green**, and a
+  body stating **only** `customerId` answered **201** — an anonymous ticket holder invoicing to any customer id they
+  cared to guess, which is exactly what `S6` exists to prevent. The case that existed sent `customerId` beside the
+  five facts, and the snapshot writer's own `ofBothShapes` refusal answered an equivalent `400`, so the status the
+  test asserted could not tell the two rules apart. The case now sends only `customerId`, expects the entry's own
+  sentence (`inline only`) and asserts zero documents; with the guard removed it is **400 expected, 201 observed**.
+  That is the lesson worth keeping: a `400` is not a proof when two different rules produce one, and the message — not
+  the status — is what pins which rule ran.
+- **`F2`/`F3` — the missing claims.** The replay and the `409` asserted row counts but never that the authority was
+  not called; the provider and sealer counters are now asserted. And two `404` causes were unproven: a ticket of
+  another company (nothing written in either company) and a sale that is not `COMPLETED` (calls nothing), the latter
+  downgraded through the container superuser with `replication_role = replica` because `V68`'s transition trigger
+  refuses an ordinary `UPDATE`.
+- **`F4` — the credential was being written down.** Using the token as the attempt key put the bearer secret in
+  `fiscal_document.attempt_key` and in the INFO lines both fiscal classes print. The entry now derives the key as the
+  base64url-unpadded **SHA-256 of the token** (43 characters, the shape `V116` already uses), so the fiscal layer
+  never receives the credential and the idempotency is unchanged — the same ticket still derives the same key, which
+  is what makes a replay a replay. The cost is stated rather than hidden: an operator reading `attempt_key` can no
+  longer tell which printed ticket produced a document, because that is the property being bought.
+- **`F5`/`F6`, reported and not acted on.** A whitespace ticket segment answers `400` with an empty body instead of
+  `404`, and it reproduces on the read path too, so it predates this slice (`T1`). And `stampOnBehalfOfTicket` has no
+  store assertion of its own: an authenticated operator who holds a token can stamp a sale of a store they are not
+  authorized for, with the row attributing it to `ticket:<salesOrderId>` and not to them. That is the design `L9(b)`
+  and `L9(c)` state — attribution by entry, not by person — so it is a property a reader should see and not a defect;
+  `T3` and any later slice that widens who may hold a token should revisit it.
+
+**The numbers after `L11`.** The class is **8 cases** (5 kept, 3 added, 2 renamed to state the rule), the focused
+fiscal set is **257 tests, 0 failures, 0 errors, 0 skipped**, and the whole module is **5354 tests, 0 failures, 0
+errors, 0 skipped** in 1204 classes, with `spotlessCheck spotbugsMain` clean. Those supersede the counts in `L10`,
+which measured the slice before the verification. The slice now spans **888 authored lines** across its first three
+commits plus the correction commit for these four findings, and the last of them — the digest — is the only one that
+changed behaviour rather than evidence.
