@@ -1,0 +1,213 @@
+<article class="ticket-invoice">
+  @if (loading()) {
+    <p class="ticket-loading">Cargando el ticket...</p>
+  } @else if (notInvoiceable()) {
+    <!--
+      The ticket's own state. The API answers one 404 for an unknown token, a token of another company and a sale
+      that is not Completed on purpose, so the page states that this ticket cannot be invoiced and never guesses
+      which of the three it is.
+    -->
+    <section class="ticket-state" data-testid="not-invoiceable">
+      <mat-icon fontIcon="receipt_long" aria-hidden="true" />
+      <h1>Este ticket no es facturable</h1>
+      <p>
+        No encontramos una venta cobrada detrás de este ticket. Si creés que es un error, pedile al
+        negocio que lo emitió que verifique la venta.
+      </p>
+    </section>
+  } @else {
+    @if (readFailure(); as failure) {
+      <section class="ticket-state" data-testid="read-failure">
+        <h1>No pudimos leer este ticket</h1>
+        <p>{{ failure }}</p>
+        <button
+          mat-flat-button
+          color="primary"
+          type="button"
+          data-testid="retry-read"
+          (click)="retryRead()"
+        >
+          Reintentar
+        </button>
+      </section>
+    } @else if (ticket(); as sale) {
+      <header class="ticket-header">
+        <p class="ticket-merchant">Factura en línea</p>
+        <h1>
+          Ticket <span data-testid="ticket-order-number">{{ sale.orderNumber }}</span>
+        </h1>
+        <p class="ticket-date">
+          <span>Fecha de la venta</span>
+          <span data-testid="ticket-order-date">{{ sale.orderDate | date: 'dd/MM/yyyy' }}</span>
+        </p>
+      </header>
+
+      <mat-card appearance="outlined" class="ticket-summary">
+        <mat-card-content>
+          <dl class="ticket-money">
+            <div class="ticket-money-row">
+              <dt>Subtotal</dt>
+              <dd data-testid="ticket-subtotal">{{ sale.subtotal | money: sale.currency }}</dd>
+            </div>
+            <div class="ticket-money-row">
+              <dt>Descuento</dt>
+              <dd data-testid="ticket-discount">{{ sale.discountTotal | money: sale.currency }}</dd>
+            </div>
+            <div class="ticket-money-row">
+              <dt>Impuestos</dt>
+              <dd data-testid="ticket-tax">{{ sale.taxTotal | money: sale.currency }}</dd>
+            </div>
+            <div class="ticket-money-row">
+              <dt>Redondeo</dt>
+              <dd data-testid="ticket-rounding">
+                {{ sale.roundingAdjustment | money: sale.currency }}
+              </dd>
+            </div>
+            <div class="ticket-money-row ticket-total-row">
+              <dt>Total</dt>
+              <dd data-testid="ticket-total">{{ sale.totalAmount | money: sale.currency }}</dd>
+            </div>
+          </dl>
+        </mat-card-content>
+      </mat-card>
+
+      @if (invoice(); as stamped) {
+        <mat-card appearance="outlined" class="ticket-result" data-testid="stamped-result">
+          <mat-card-content>
+            @if (replay()) {
+              <h2>Esta factura ya estaba emitida</h2>
+              <!--
+                A replay is a success, not an error: this ticket already stamped the document, so nothing was sent
+                to the authority this time. The UUID and the download are the same document either way.
+              -->
+              <p class="ticket-replay" data-testid="stamp-replay">
+                Este ticket ya había timbrado la factura, así que no volvimos a timbrarla: la
+                factura ya estaba emitida con este mismo ticket, y el comprobante que ves es el que
+                se emitió entonces.
+              </p>
+            } @else {
+              <h2>Factura emitida</h2>
+            }
+
+            <dl class="ticket-document">
+              <div class="ticket-document-row">
+                <dt>UUID fiscal</dt>
+                <dd>
+                  <code data-testid="stamped-uuid">{{ stamped.uuidFiscal }}</code>
+                </dd>
+              </div>
+              <div class="ticket-document-row">
+                <dt>Emitida el</dt>
+                <dd data-testid="stamped-at">{{ stamped.stampedAt | date: 'dd/MM/yyyy HH:mm' }}</dd>
+              </div>
+            </dl>
+
+            @if (stamped.xml !== null) {
+              <!-- The bytes are a download and never a rendering: the CFDI is handed to the browser as a file. -->
+              <button
+                mat-flat-button
+                color="primary"
+                type="button"
+                data-testid="download-xml"
+                (click)="downloadXml()"
+              >
+                Descargar XML
+              </button>
+            }
+            @if (downloadFailure(); as failure) {
+              <p class="ticket-download-failure" role="alert">{{ failure }}</p>
+            }
+          </mat-card-content>
+        </mat-card>
+      } @else if (sale.receiverDeclared) {
+        <!--
+          The sale already declares a receiver, so the page asks nothing and posts no body: the invoice goes to
+          that receiver. It never names who, because the summary deliberately does not say — the holder of one
+          ticket must not learn anything about another customer.
+        -->
+        <p class="ticket-receiver-declared" data-testid="receiver-declared">
+          Esta venta ya declara un receptor: la factura se emitirá a su nombre.
+        </p>
+      }
+
+      @if (!sale.receiverDeclared && invoice() === null) {
+        <form class="ticket-receiver-form" data-testid="receiver-form" [formGroup]="form">
+          <h2>Datos fiscales del receptor</h2>
+          <p class="ticket-form-intro">
+            Los cinco datos son obligatorios: con ellos se emite el CFDI a tu nombre.
+          </p>
+
+          @if (violationMessages().length > 0) {
+            <div class="ticket-facts-error" data-testid="receiver-facts-error" role="alert">
+              @for (message of violationMessages(); track message) {
+                <p>{{ message }}</p>
+              }
+            </div>
+          }
+
+          <mat-form-field appearance="outline">
+            <mat-label>RFC</mat-label>
+            <input matInput formControlName="rfc" maxlength="13" autocomplete="off" />
+          </mat-form-field>
+
+          <mat-form-field appearance="outline">
+            <mat-label>Razón social</mat-label>
+            <input matInput formControlName="legalName" maxlength="255" autocomplete="off" />
+          </mat-form-field>
+
+          <mat-form-field appearance="outline">
+            <mat-label>Régimen fiscal</mat-label>
+            <mat-select formControlName="regimenFiscal">
+              @for (regimen of regimenFiscalOptions; track regimen.code) {
+                <mat-option [value]="regimen.code"
+                  >{{ regimen.code }} — {{ regimen.label }}</mat-option
+                >
+              }
+            </mat-select>
+          </mat-form-field>
+
+          <mat-form-field appearance="outline">
+            <mat-label>Código postal fiscal</mat-label>
+            <input
+              matInput
+              formControlName="fiscalZipCode"
+              maxlength="5"
+              inputmode="numeric"
+              autocomplete="off"
+            />
+          </mat-form-field>
+
+          <mat-form-field appearance="outline">
+            <mat-label>Uso de CFDI</mat-label>
+            <mat-select formControlName="defaultUsoCfdi">
+              @for (uso of usoCfdiOptions; track uso.code) {
+                <mat-option [value]="uso.code">{{ uso.code }} — {{ uso.label }}</mat-option>
+              }
+            </mat-select>
+          </mat-form-field>
+        </form>
+      }
+
+      @if (invoice() === null) {
+        <button
+          mat-flat-button
+          color="primary"
+          type="button"
+          class="ticket-issue"
+          data-testid="issue-invoice"
+          [disabled]="submitting()"
+          (click)="submit()"
+        >
+          {{ submitting() ? 'Emitiendo...' : 'Emitir factura' }}
+        </button>
+      }
+
+      @if (stampFailure(); as failure) {
+        <div class="ticket-stamp-failure" data-testid="stamp-failure" role="alert">
+          <mat-icon fontIcon="error" aria-hidden="true" />
+          <p>{{ failure }}</p>
+        </div>
+      }
+    }
+  }
+</article>
