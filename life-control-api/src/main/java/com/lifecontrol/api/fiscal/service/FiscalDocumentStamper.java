@@ -268,20 +268,22 @@ public class FiscalDocumentStamper {
      * </p>
      *
      * @param salesOrderId the sale the resolving entry read <b>through the token</b>, never one the request names
-     * @param claimToken the bearer secret the printed ticket carries, used as the attempt key so a double click, a
-     *     retried request or a refreshed page answers the document instead of stamping a second one
+     * @param attemptKey the attempt this stamp answers under, derived by the resolving entry from the ticket it
+     *     verified — a digest, never the credential itself, so a second request for the same paper answers the same
+     *     key and a double click, a retried request or a refreshed page finds the document instead of stamping a
+     *     second one
      * @param receiver the receiver the ticket holder states, which the writer validates, applies only to a sale that
      *     names no customer, and refuses when it contradicts the sale's own
      * @return the stamped document and the bytes the provider returned
      */
     @Transactional
     public FiscalDocumentStamp stampOnBehalfOfTicket(
-            UUID salesOrderId, String claimToken, FiscalReceiverRequest receiver) {
+            UUID salesOrderId, String attemptKey, FiscalReceiverRequest receiver) {
         var sale = salesOrderRepository
                 .findById(salesOrderId)
                 .orElseThrow(() -> new FiscalSaleNotFoundException(salesOrderId));
 
-        return stampOf(sale, claimToken, receiver, claimActorOf(sale));
+        return stampOf(sale, attemptKey, receiver, claimActorOf(sale));
     }
 
     /**

@@ -9,6 +9,10 @@ import com.lifecontrol.api.fiscal.exception.FiscalSaleAlreadyStampedException;
 import com.lifecontrol.api.fiscal.service.FiscalDocumentStamper;
 import com.lifecontrol.api.salesorder.model.SalesOrderState;
 import com.lifecontrol.api.salesorder.repository.SalesOrderRepository;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Base64;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -37,6 +41,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * attempt key are written under the tenant the path names or not at all. That is also why this entry point is
  * {@code NOT_SUPPORTED}: the caller's transaction, if there ever is one, is suspended so this boundary is a real
  * one.</p>
+ *
+ * <p><b>The credential is resolved here and never travels any further than this class.</b> The token is a bearer
+ * secret that stays valid for the sale's whole life, and the fiscal layer writes the attempt key to a column and prints
+ * it at {@code INFO} — so what this entry hands down is the token's <b>digest</b> ({@link #attemptKeyOf}), never the
+ * ticket. The digest is a function of the token alone, so the idempotency contract is unchanged and obvious: one
+ * ticket, one key, one document.</p>
  *
  * <p><b>What this class refuses and what it leaves to the writer.</b> It refuses a named customer, because a public
  * body may only state the five fiscal facts ({@code S6}) — a customer id, or a search by RFC or name, would let any
@@ -72,8 +82,9 @@ public class PublicTicketInvoicingService {
      *
      * @param companyId the tenant the printed URL names. {@code null} answers empty rather than opening a scope with
      *     no tenant, which is the fail-closed direction: the policy would answer no row anyway
-     * @param claimToken the bearer credential the printed ticket carries, and the attempt key this stamp answers
-     *     under. Absent or blank answers empty, so a malformed path never becomes a query
+     * @param claimToken the bearer credential the printed ticket carries. Absent or blank answers empty, so a
+     *     malformed path never becomes a query. It is never stored: the attempt key this stamp answers under is
+     *     {@link #attemptKeyOf}'s digest of it
      * @param receiver the receiver the ticket holder states, or {@code null} when they state none and the sale names
      *     its own customer
      * @return the stamped document, or empty for every cause of "not invoiceable" the class states
@@ -92,6 +103,10 @@ public class PublicTicketInvoicingService {
         // resolves or not, and nothing is read to answer it.
         requireInlineReceiver(companyId, receiver);
 
+        // Derived once, before the boundary: the fiscal layer must never receive the bearer secret, and one ticket has
+        // to derive one key or the second POST would not be a replay.
+        var attemptKey = attemptKeyOf(claimToken);
+
         Optional<FiscalDocumentStamp> answer = TenantScope.with(
                 companyId,
                 () -> transactionTemplate.execute(status -> {
@@ -104,7 +119,7 @@ public class PublicTicketInvoicingService {
                         status.setRollbackOnly();
                         return Optional.<FiscalDocumentStamp>empty();
                     }
-                    return Optional.of(stampOfTheSale(companyId, sale.get().getId(), claimToken, receiver));
+                    return Optional.of(stampOfTheSale(companyId, sale.get().getId(), attemptKey, receiver));
                 }));
 
         return answer == null ? Optional.empty() : answer;
@@ -121,11 +136,47 @@ public class PublicTicketInvoicingService {
      * exception is the whole change.</p>
      */
     private FiscalDocumentStamp stampOfTheSale(
-            UUID companyId, UUID salesOrderId, String claimToken, FiscalReceiverRequest receiver) {
+            UUID companyId, UUID salesOrderId, String attemptKey, FiscalReceiverRequest receiver) {
         try {
-            return stamper.stampOnBehalfOfTicket(salesOrderId, claimToken, receiver);
+            return stamper.stampOnBehalfOfTicket(salesOrderId, attemptKey, receiver);
         } catch (FiscalSaleAlreadyStampedException alreadyStamped) {
             throw new FiscalPublicSaleAlreadyInvoicedException(companyId, salesOrderId);
+        }
+    }
+
+    /**
+     * The attempt key one ticket stamps under: the SHA-256 digest of the token, base64url without padding.
+     *
+     * <p><b>Why a digest and not the token itself.</b> The attempt key is not a private value: it is written to
+     * {@code fiscal_document.attempt_key}, it is logged at {@code INFO} by the stamp and by the snapshot writer, and it
+     * is echoed by every diagnostic that names an attempt. The token, meanwhile, is a bearer credential that names
+     * exactly one sale and stays valid for that sale's whole life — anyone who reads the table, the log or a trace
+     * would hold a working ticket to the customer's invoice, with no second factor to stop them. So the fiscal layer
+     * is handed a value derived from the credential instead of the credential, and the credential never leaves this
+     * class.</p>
+     *
+     * <p><b>Why the idempotency contract does not change.</b> A digest is a function of the token and of nothing else,
+     * so one ticket always derives one key: the first {@code POST} writes the document under it and the second reads
+     * that same key back and answers the document, which is exactly what the token-as-key did. What is lost is only
+     * the ability to guess the row's key from the printed paper — and that is the point.</p>
+     *
+     * <p><b>Why base64url without padding.</b> Thirty-two bytes render to 43 characters, the shape {@code V116} uses
+     * for the token itself, so the derived key is the same length and alphabet the column already stored: no migration,
+     * no truncation, and a reader cannot tell the two values apart by looking.</p>
+     *
+     * @param claimToken the bearer credential, never {@code null} or blank: the caller refuses that before asking
+     * @return the 43-character key the stamp and the document state
+     * @throws IllegalStateException when the JVM cannot provide SHA-256, which is a broken runtime and not a caller's
+     *     mistake
+     */
+    static String attemptKeyOf(String claimToken) {
+        try {
+            var digest = MessageDigest.getInstance("SHA-256").digest(claimToken.getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+        } catch (NoSuchAlgorithmException missing) {
+            throw new IllegalStateException(
+                    "SHA-256 is required to derive a printed ticket's attempt key and this JVM does not provide it",
+                    missing);
         }
     }
 
