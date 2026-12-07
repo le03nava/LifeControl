@@ -625,7 +625,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: ${API_GATEWAY_MEMORY_LIMIT:-512m}
+          memory: ${API_GATEWAY_MEMORY_LIMIT:-768m}
     healthcheck:
       test:
         [
