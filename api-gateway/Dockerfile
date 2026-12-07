@@ -33,7 +33,17 @@ ENV MANAGEMENT_PORT=${MANAGEMENT_PORT:-9000}
 # inert here today (compose declares the variable explicitly) and it is what keeps the two images
 # consistent; the gateway's own `dev` default lives in its application.properties and is not this
 # unit's subject.
-ENV JAVA_OPTS="-Xms256m -Xmx512m -XX:+UseG1GC -XX:+UseContainerSupport"
+# The heap is a FRACTION of the container limit, never the limit itself, for the same reason as
+# `life-control-api/Dockerfile`: this image shipped `-Xms256m -Xmx512m` while `docker/docker-compose.yml`
+# caps the service at 512m, so the heap alone could claim the whole cgroup and nothing was left for what
+# the JVM needs beside it: metaspace, the JIT code cache, thread stacks, direct buffers. Measured
+# 2026-12-01: the container sat at 414.5MiB of 512MiB (81%) with `RestartCount=0` — healthy, and one
+# spike away from the kill the API took in #1067 (`constraint=CONSTRAINT_MEMCG`, `anon-rss:518056kB`,
+# 394 restarts, port never opened). A percentage cannot drift from the limit the way two literals can:
+# raise API_GATEWAY_MEMORY_LIMIT and the heap follows with the headroom intact.
+# `-Xms` is the same 128m as the API: a committed heap is memory the cgroup has already spent before the
+# first class loads, and both images are the same JVM under the same kind of limit.
+ENV JAVA_OPTS="-Xms128m -XX:MaxRAMPercentage=60 -XX:+UseG1GC -XX:+UseContainerSupport"
 
 EXPOSE ${SERVER_PORT}
 
