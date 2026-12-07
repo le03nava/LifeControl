@@ -51,8 +51,8 @@ leída en el código no reemplazan la corrida en dispositivo. Si el toolchain fa
 | --- | --- | --- | --- |
 | T1 | S7 | Instalar la plataforma de SDK **≥ 37.1** (el resto del toolchain ya está). Bloqueante de todo lo demás. | **hecha** `L10`: `sdkmanager` instaló `platforms;android-37.2`; el SDK ya tenía `cmdline-tools/latest`, `build-tools/37.0.0`, `platform-tools/37.0.3` y la licencia `android-sdk-license` aceptada |
 | T2 | S1, S2 | Crear el módulo hermano `life-control-app-android/` (Gradle + Kotlin DSL + Compose) que ensamble un APK. | **hecha** `L10`: `BUILD SUCCESSFUL in 24s`, **36 tasks (21 ejecutadas)** y `app/build/outputs/apk/debug/app-debug.apk` producido. Tres correcciones hicieron falta: plugin `kotlin-android` fuera (AGP 9.5.3 lo trae), `compileSdk` 36 → 37 y `compileSdkMinor = 2` (`L9`, `L10`) |
-| T3 | S3 | Obtener token por password grant contra `life-control-client` y armarlo en un cliente HTTP (Retrofit) apuntado al **gateway**, no al API directo. | pendiente |
-| T4 | S4a | Verificar en el token emitido la audiencia `life-control-api` y los cinco claims `company_*`, y que el API acepte una llamada con él. | pendiente |
+| T3 | S3 | Obtener token por password grant contra `life-control-client` y armarlo en un cliente HTTP (Retrofit) apuntado al **gateway**, no al API directo. | **hecha y verificada en dispositivo** (`L11`): Retrofit 3.0.0, pantalla de login, token real emitido desde el emulador. El endpoint de token **no** pasa por el gateway —da 401—, así que el token sale de Keycloak (`8181`) y las llamadas de API van al gateway (`9000`) |
+| T4 | S4a | Verificar en el token emitido la audiencia `life-control-api` y los cinco claims `company_*`, y que el API acepte una llamada con él. | **dos de tres**: la audiencia está (`life-control-api, account`), y el API acepta el token (`GET /api/profile` → **200** con token, **401** sin token). Los cinco claims **no**: sólo `company_id`, y `L11` registra por qué eso es una brecha y no un alcance más angosto |
 | T5 | S4b | Pantalla de escaneo (CameraX + ML Kit) y búsqueda de variante sobre el endpoint existente; medir si la ambigüedad del `LIKE` obliga a un endpoint exacto. | pendiente |
 | T6 | S4c | Carrito: `POST /api/sales-orders`, `POST /{id}/items`, `PATCH /{id}/charge` con la lista de pagos que suma el total exacto. | pendiente |
 | T7 | S6 | Ticket compuesto en la app desde `SalesOrderResponse`, sin re-sumar. | pendiente |
@@ -132,3 +132,36 @@ Con `platforms/android-37.2` presente y `compileSdkMinor = 2` en el bloque `andr
 dispositivo o emulador el token con sus claims, el escaneo, la venta y el cobro, y esta máquina no
 tiene `adb` en PATH ni un AVD creado, así que `S7` sigue impidiendo declarar ninguna de esas fases.
 El scaffold sigue **sin commitear** en esta rama: lo que viaja es este registro.
+
+**L11** — T3 y la mitad de T4 verificadas **en el emulador**, no por lectura. El humano autorizó la ruta
+del SDK, las licencias y agregarse al grupo `kvm`; el emulador `medium_phone` (perfil de teléfono,
+imagen `android-37.0/google_apis/x86_64`) booteó en 57 s y el APK se instaló y corrió.
+
+Medido en la pantalla del dispositivo con `user1`:
+
+```
+aud: life-control-api, account
+company_id: 5dc1df8a-5ad0-4843-b90c-2ac81b94abba
+company_country_id: (absent)
+company_region_id: (absent)
+company_zone_id: (absent)
+company_store_id: (absent)
+gateway audience accepted: true
+```
+
+Y con el mismo usuario por `curl`, desde el host: `GET /api/profile` → **200** con el token y **401**
+sin él, así que el API lo acepta y la audiencia es la que los decoders exigen.
+
+**Un hallazgo, y corrige una lectura anterior de este registro.** La primera versión de `L10` iba a
+decir que la ausencia de cuatro claims era el comportamiento correcto de un usuario de alcance
+compañía. La respuesta del perfil lo desmiente: trae
+`companyStoreId: d5b78f25-…` y una cadena `location` con `companyId`, o sea que **el servidor sí sabe
+que este usuario tiene tienda**. Los claims salen de los atributos de usuario de Keycloak y el perfil
+de la derivación de la base, así que la brecha está entre esas dos fuentes y no en el alcance del
+usuario. Cerrarla pide la credencial de administración del realm, que no está en este alcance.
+
+**El endpoint de token no pasa por el gateway**, y eso también es medición: `POST` a
+`/realms/life-control-realm/protocol/openid-connect/token` contra el puerto 9000 responde **401**,
+porque el gateway autentica antes de rutear. La app por eso tiene dos base URLs —Keycloak en 8181 para
+el token, gateway en 9000 para la API— y la primera versión las tenía unificadas, un defecto que sólo
+iba a aparecer con el emulador andando.
