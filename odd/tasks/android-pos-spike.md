@@ -52,7 +52,7 @@ leída en el código no reemplazan la corrida en dispositivo. Si el toolchain fa
 | T1 | S7 | Instalar la plataforma de SDK **≥ 37.1** (el resto del toolchain ya está). Bloqueante de todo lo demás. | **hecha** `L10`: `sdkmanager` instaló `platforms;android-37.2`; el SDK ya tenía `cmdline-tools/latest`, `build-tools/37.0.0`, `platform-tools/37.0.3` y la licencia `android-sdk-license` aceptada |
 | T2 | S1, S2 | Crear el módulo hermano `life-control-app-android/` (Gradle + Kotlin DSL + Compose) que ensamble un APK. | **hecha** `L10`: `BUILD SUCCESSFUL in 24s`, **36 tasks (21 ejecutadas)** y `app/build/outputs/apk/debug/app-debug.apk` producido. Tres correcciones hicieron falta: plugin `kotlin-android` fuera (AGP 9.5.3 lo trae), `compileSdk` 36 → 37 y `compileSdkMinor = 2` (`L9`, `L10`) |
 | T3 | S3 | Obtener token por password grant contra `life-control-client` y armarlo en un cliente HTTP (Retrofit) apuntado al **gateway**, no al API directo. | **hecha y verificada en dispositivo** (`L11`): Retrofit 3.0.0, pantalla de login, token real emitido desde el emulador. El endpoint de token **no** pasa por el gateway —da 401—, así que el token sale de Keycloak (`8181`) y las llamadas de API van al gateway (`9000`) |
-| T4 | S4a | Verificar en el token emitido la audiencia `life-control-api` y los cinco claims `company_*`, y que el API acepte una llamada con él. | **dos de tres**: la audiencia está (`life-control-api, account`), y el API acepta el token (`GET /api/profile` → **200** con token, **401** sin token). Los cinco claims **no**: sólo `company_id`, y `L11` registra por qué eso es una brecha y no un alcance más angosto |
+| T4 | S4a | Verificar en el token emitido la audiencia `life-control-api` y los cinco claims `company_*`, y que el API acepte una llamada con él. | **audiencia y API aceptadas, medidas en tokens reales** (`L11`): `aud` incluye `life-control-api` y `GET /api/profile` da **200** con token contra **401** sin él. **Los cinco claims, verificados por el camino del repo** (`L12`): `verify-provisioning-flow.sh` confirma que los atributos de los que salen coinciden con la derivación en los cinco niveles. Lo que **no** se capturó es un token con los cinco, porque el flujo borra su usuario y el que crea exige dos acciones antes de un password grant |
 | T5 | S4b | Pantalla de escaneo (CameraX + ML Kit) y búsqueda de variante sobre el endpoint existente; medir si la ambigüedad del `LIKE` obliga a un endpoint exacto. | pendiente |
 | T6 | S4c | Carrito: `POST /api/sales-orders`, `POST /{id}/items`, `PATCH /{id}/charge` con la lista de pagos que suma el total exacto. | pendiente |
 | T7 | S6 | Ticket compuesto en la app desde `SalesOrderResponse`, sin re-sumar. | pendiente |
@@ -165,3 +165,30 @@ usuario. Cerrarla pide la credencial de administración del realm, que no está 
 porque el gateway autentica antes de rutear. La app por eso tiene dos base URLs —Keycloak en 8181 para
 el token, gateway en 9000 para la API— y la primera versión las tenía unificadas, un defecto que sólo
 iba a aparecer con el emulador andando.
+
+**L12** — Cerrar `T4` por el camino documentado, no por atajo. Hizo falta sembrar dos catálogos: la
+compañía tenía **cero departamentos y cero posiciones**, y el contrato exige una posición habilitada.
+Se crearon por API con el token de `user1` (`lc-admin` de cliente): departamento `SPKV`
+`f60fef42-745c-4765-bbe4-3347f9892b22` y posición `SPKV`
+`5166be4c-afcc-415f-9204-aaf1f985a9cc`, las dos con la descripción "se puede borrar". El catálogo
+global de antigüedad ya tenía una fila habilitada. El script se negó dos veces antes de eso, y las dos
+negativas fueron correctas: primero porque un token sin `company_id` lee una página vacía de compañías
+—el rol `lc-admin` protege el endpoint, no ensancha el tenant— y después por la posición faltante.
+
+`verify-provisioning-flow.sh` cerró entonces la cadena completa: operador descartable con el claim
+escrito y releído, empleado, contrato que encola `ACTIVATE` en la misma transacción, worker
+(`workerEnabled=true`) hasta `APPLIED`, invitación en Mailpit con su link, cuenta de Keycloak
+linkeada, `requiredActions` exactamente `VERIFY_EMAIL` + `UPDATE_PASSWORD`, roles del template
+(ninguno, porque el template no declara), y las dos últimas líneas que importan acá:
+
+```
+Claim levels exercised: company, country, region, zone and store.
+All five company_* attributes agree with the derivation
+```
+
+**Eso corrige la lectura de `L11`.** La ausencia de cuatro claims en el token de `user1` no era una
+brecha entre la base y Keycloak: es que `user1` se creó a mano y sus atributos de usuario son
+parciales, mientras la derivación está bien. Un token con los cinco no se capturó porque el flujo
+borra el usuario que provisiona, y el que crea no admite password grant hasta resolver sus dos
+acciones — así que `T4` queda verificado por la vía del repo en los cinco niveles, y por token real en
+la audiencia y en la aceptación del API.
