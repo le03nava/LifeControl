@@ -2,9 +2,9 @@
 
 **Status**: implemented — the suite holds the heap shape in both Java images, the gateway image carries
 `-XX:MaxRAMPercentage=60`, and the limit moves in the compose default and `docker/.env.template`.
-Nothing is deferred in the code. One operator step stays outside the diff: a materialized
-`docker/.env.<env>` keeps the old `512m` until whoever owns that file edits it, because
-`setup-env.sh` only creates it when it is missing.
+Nothing is deferred in the code. The materialized dev env file —which `setup-env.sh` only creates when
+it is missing— was edited by its owner and the rebuilt container was observed at the new ceiling (`L8`);
+a staging or prod file still carries its own value until its owner edits it the same way.
 **Created**: 2026-12-01 · **Risk**: medium — it changes the memory bound of a running service and the
 suite that guards both Java images; the failure it prevents is a kernel OOM kill, and the failure it
 could introduce is a service that cannot boot with too small a ceiling.
@@ -83,3 +83,12 @@ Quoted verbatim from the issue this unit closes (#1069).
   still reported `a 512m limit leaves only 205MiB outside the 307MiB heap`. The owner applied the same
   line in the worktree's copy and reverted the anchor; the suite went from `27 passed, 1 failed` to
   **`28 passed, 0 failed`**, exit 0. `L6` is kept as written and superseded here rather than erased.
+- **L8** — The dev stack, after the owner raised the limit in the materialized env file and the image
+  was rebuilt from this branch: `docker inspect` reports `MemLimit=805306368` (768MiB),
+  `Restarts=0`, `OOMKilled=false`; `/proc/1/cmdline` inside the container carries
+  `-Xms128m -XX:MaxRAMPercentage=60 -XX:+UseG1GC` and no `-Xmx`; and `docker stats` at idle reads
+  **344.4MiB / 768MiB (44.85%)**, against the 81–83% of the cgroup the same service reported before.
+  `deploy.sh dev up` finished with every service healthy and the realm minting the audience the
+  decoders require. `deploy.sh dev version` reports `drift` for all three application images, and that
+  is the expected state rather than a defect: the gateway image was built from this branch's head, not
+  from `origin/main`, so the report is truthful until the branch lands.
