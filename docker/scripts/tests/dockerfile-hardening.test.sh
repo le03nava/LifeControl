@@ -2,7 +2,7 @@
 # ============================================
 # LifeControl - Dockerfile hardening tests
 # ============================================
-# Two properties of the two Java images, both of them invisible to any other suite:
+# Three properties of the two Java images, all of them invisible to any other suite:
 #
 #   1. Java is PID 1. `api-gateway/Dockerfile` shipped `ENTRYPOINT ["sh","-c","java $JAVA_OPTS …"]`
 #      with no `exec`, so the shell stayed PID 1, did not forward SIGTERM, and every deploy waited
@@ -17,7 +17,13 @@
 # name. "The build context no longer contains `build/`" is not satisfiable while the JAR lives
 # there; shrinking the context to the JAR is.
 #
-# No Docker daemon, no network, no Gradle: static checks over the four files.
+#   3. The heap is a fraction of the container limit. `-Xmx` equal to the limit is the one pairing
+#      that leaves no room for what the JVM needs beside the heap, and the cgroup kills the process
+#      while the heap is still under its own ceiling. Both images carried that pairing; the API was
+#      fixed first, and this suite now holds the shape in both so it cannot come back in either.
+#
+# No Docker daemon, no network, no Gradle: static checks over the two Dockerfiles, their
+# `.dockerignore` files and the env keys that bound the two services.
 #
 # Run: ./docker/scripts/tests/dockerfile-hardening.test.sh
 # Exits 0 only when every check passes.
@@ -136,23 +142,10 @@ done
 # the stack actually ships: `setup-env.sh` copies `.env.template` into every `.env.<env>`, so a value
 # there shadows the compose default. Checking the percentage alone would pass at 60% of 256m.
 #
-# Only the API is checked: `api-gateway` still pins `-Xmx512m` under the same 512m limit and is the next
-# unit. Listing it here before fixing it would make this suite red for a defect the suite cannot fix.
-HEAP_HEADROOM_MODULE="life-control-api"
+# Both Java images are checked, because the same pair was loaded in both: fixing only the API moved the
+# defect into the other image instead of closing it, and a suite that names one module cannot notice
+# the other regressing back.
 HEAP_OFF_LIMIT_MIB=256
-heap_dockerfile="$REPO_ROOT/$HEAP_HEADROOM_MODULE/Dockerfile"
-
-check_equal "$HEAP_HEADROOM_MODULE: declares ENV JAVA_OPTS exactly once" "1" \
-	"$(grep -c '^ENV JAVA_OPTS=' "$heap_dockerfile" || true)"
-
-# Docker keeps the last ENV, so a stale earlier line must not be able to win.
-java_opts="$(grep '^ENV JAVA_OPTS=' "$heap_dockerfile" | tail -1 || true)"
-ram_pct="$(printf '%s' "$java_opts" | grep -oE 'MaxRAMPercentage=[0-9]+' | cut -d= -f2 || true)"
-
-check_equal "$HEAP_HEADROOM_MODULE: the heap is sized as a fraction of the container limit" "1" \
-	"$(printf '%s' "$java_opts" | grep -c 'MaxRAMPercentage=' || true)"
-check_equal "$HEAP_HEADROOM_MODULE: no absolute -Xmx competes with that fraction" "0" \
-	"$(printf '%s' "$java_opts" | grep -c -- '-Xmx' || true)"
 
 # to_mib <size> - `1g`/`1024m` to MiB, 0 when the size cannot be read.
 to_mib() {
@@ -163,21 +156,57 @@ to_mib() {
 	esac
 }
 
-# The limit the stack ships: the template wins over the compose default, because that is the value every
-# materialized env file carries.
-shipped_limit="$(sed -n 's/^LIFECONTROL_API_MEMORY_LIMIT=//p' "$REPO_ROOT/docker/.env.template" | tail -1 || true)"
-if [ -z "$shipped_limit" ]; then
-	shipped_limit="$(sed -n 's/.*\${LIFECONTROL_API_MEMORY_LIMIT:-\([^}]*\)}.*/\1/p' "$REPO_ROOT/docker/docker-compose.yml" | head -1 || true)"
-fi
-limit_mib="$(to_mib "$shipped_limit")"
-heap_mib=$((limit_mib * ${ram_pct:-0} / 100))
-off_heap_mib=$((limit_mib - heap_mib))
+# heap_limit_var <module> - the env key that carries the container limit bounding this image. A module
+# without one is a hole in this suite, not a pass.
+heap_limit_var() {
+	case "$1" in
+	life-control-api) echo 'LIFECONTROL_API_MEMORY_LIMIT' ;;
+	api-gateway) echo 'API_GATEWAY_MEMORY_LIMIT' ;;
+	*) echo '' ;;
+	esac
+}
 
-if [ "$limit_mib" -gt 0 ] && [ "$off_heap_mib" -ge "$HEAP_OFF_LIMIT_MIB" ]; then
-	pass "$HEAP_HEADROOM_MODULE: a $shipped_limit limit leaves ${off_heap_mib}MiB outside the ${heap_mib}MiB heap"
-else
-	fail "$HEAP_HEADROOM_MODULE: a ${shipped_limit:-unset} limit leaves only ${off_heap_mib}MiB outside the ${heap_mib}MiB heap (needs >=${HEAP_OFF_LIMIT_MIB}MiB)"
-fi
+for module in "${JAVA_MODULES[@]}"; do
+	heap_dockerfile="$REPO_ROOT/$module/Dockerfile"
+	limit_var="$(heap_limit_var "$module")"
+
+	if [ -z "$limit_var" ]; then
+		fail "$module: the suite names the env key that bounds this image"
+		continue
+	fi
+
+	check_equal "$module: declares ENV JAVA_OPTS exactly once" "1" \
+		"$(grep -c '^ENV JAVA_OPTS=' "$heap_dockerfile" || true)"
+
+	# Docker keeps the last ENV, so a stale earlier line must not be able to win.
+	java_opts="$(grep '^ENV JAVA_OPTS=' "$heap_dockerfile" | tail -1 || true)"
+	ram_pct="$(printf '%s' "$java_opts" | grep -oE 'MaxRAMPercentage=[0-9]+' | cut -d= -f2 || true)"
+
+	check_equal "$module: the heap is sized as a fraction of the container limit" "1" \
+		"$(printf '%s' "$java_opts" | grep -c 'MaxRAMPercentage=' || true)"
+	check_equal "$module: no absolute -Xmx competes with that fraction" "0" \
+		"$(printf '%s' "$java_opts" | grep -c -- '-Xmx' || true)"
+
+	# The limit the stack ships: the template wins over the compose default, because that is the value
+	# every materialized env file carries.
+	shipped_limit="$(sed -n "s/^${limit_var}=//p" "$REPO_ROOT/docker/.env.template" | tail -1 || true)"
+	if [ -z "$shipped_limit" ]; then
+		shipped_limit="$(sed -n "s/.*\${${limit_var}:-\([^}]*\)}.*/\1/p" "$REPO_ROOT/docker/docker-compose.yml" | head -1 || true)"
+	fi
+	limit_mib="$(to_mib "$shipped_limit")"
+	heap_mib=$((limit_mib * ${ram_pct:-0} / 100))
+	off_heap_mib=$((limit_mib - heap_mib))
+
+	if [ -z "$ram_pct" ]; then
+		# An unreadable percentage is not a margin: it is the absence of one, and computing the split from
+		# it turned `512m limit, no fraction` into `512MiB outside a 0MiB heap`, which reads as a pass.
+		fail "$module: the headroom outside the heap is computable (no MaxRAMPercentage in JAVA_OPTS)"
+	elif [ "$limit_mib" -gt 0 ] && [ "$off_heap_mib" -ge "$HEAP_OFF_LIMIT_MIB" ]; then
+		pass "$module: a $shipped_limit limit leaves ${off_heap_mib}MiB outside the ${heap_mib}MiB heap"
+	else
+		fail "$module: a ${shipped_limit:-unset} limit leaves only ${off_heap_mib}MiB outside the ${heap_mib}MiB heap (needs >=${HEAP_OFF_LIMIT_MIB}MiB)"
+	fi
+done
 
 # ------------------------------------------
 # Summary
