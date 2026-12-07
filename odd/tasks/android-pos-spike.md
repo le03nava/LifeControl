@@ -4,12 +4,12 @@ Spike de una app Android nativa para el punto de venta de mostrador: login, esca
 barras, venta y cobro, contra el API **sin modificar**. Es la primera fase de una serie; las demás
 fases se abren cuando esta cierre.
 
-**Status**: blocked — el scaffold existe y el toolchain también, así que lo que falta no es "tener
-Android SDK": la plataforma instalada es la **36** y las dependencias resueltas exigen **`compileSdk`
-≥ 37.1**, que hay que instalar con `sdkmanager`. Ninguna tarea de este registro se puede dar por hecha
-hasta que exista, y todas las demás esperan detrás de esa. Medido el 2026-12-09 con tres corridas de
-`./gradlew :app:assembleDebug` (`L9`); la versión anterior de este párrafo afirmaba que no había
-código y que faltaba el SDK entero, y las dos cosas eran falsas.
+**Status**: blocked — el toolchain quedó completo y el scaffold **compila**: `T1` y `T2` están hechas y
+medidas (`L10`), y el APK existe. Lo que falta ahora es más angosto y es de otra clase: **no hay
+dispositivo ni emulador** donde correr las fases de `S4`, y `S7` prohíbe dar algo por funcionando sin
+correrlo, así que `T3`–`T9` no se pueden cerrar con un build verde. Medido el 2026-12-09; las dos
+versiones anteriores de este párrafo se equivocaron en el diagnóstico —primero "no hay código ni SDK",
+después "falta una plataforma de SDK"— y las dos correcciones están en `L9` y `L10` en vez de borradas.
 **Created**: 2026-12-03 · **Risk**: item 5 — agrega un tercer componente con su propio build y su
 propio workflow, y exige instalar un toolchain que hoy no está.
 
@@ -49,8 +49,8 @@ leída en el código no reemplazan la corrida en dispositivo. Si el toolchain fa
 
 | ID | Specs | Task | Evidence |
 | --- | --- | --- | --- |
-| T1 | S7 | Instalar la plataforma de SDK **≥ 37.1** (el resto del toolchain ya está). Bloqueante de todo lo demás. | medido `L9`: JDK 21.0.13, Gradle 9.2.1, `gradlew` ejecutable y `sdk.dir=/home/leo3nava/Android/Sdk` presentes; `assembleDebug` llega a ejecutar 19 tasks y falla pidiendo `compileSdk >= 37.1` |
-| T2 | S1, S2 | Crear el módulo hermano `life-control-app-android/` (Gradle + Kotlin DSL + Compose) que ensamble un APK. | scaffold escrito (30 archivos, sin trackear en `feat/android-pos-spike`): manifest, `MainActivity.kt`, `build.gradle.kts`, catálogo de versiones con AGP 9.5.3 / Kotlin 2.5.0, Compose. Dos correcciones aplicadas y medidas en `L9` (plugin `kotlin-android` fuera, `compileSdk` 36 → 37). Pendiente: `assembleDebug` verde |
+| T1 | S7 | Instalar la plataforma de SDK **≥ 37.1** (el resto del toolchain ya está). Bloqueante de todo lo demás. | **hecha** `L10`: `sdkmanager` instaló `platforms;android-37.2`; el SDK ya tenía `cmdline-tools/latest`, `build-tools/37.0.0`, `platform-tools/37.0.3` y la licencia `android-sdk-license` aceptada |
+| T2 | S1, S2 | Crear el módulo hermano `life-control-app-android/` (Gradle + Kotlin DSL + Compose) que ensamble un APK. | **hecha** `L10`: `BUILD SUCCESSFUL in 24s`, **36 tasks (21 ejecutadas)** y `app/build/outputs/apk/debug/app-debug.apk` producido. Tres correcciones hicieron falta: plugin `kotlin-android` fuera (AGP 9.5.3 lo trae), `compileSdk` 36 → 37 y `compileSdkMinor = 2` (`L9`, `L10`) |
 | T3 | S3 | Obtener token por password grant contra `life-control-client` y armarlo en un cliente HTTP (Retrofit) apuntado al **gateway**, no al API directo. | pendiente |
 | T4 | S4a | Verificar en el token emitido la audiencia `life-control-api` y los cinco claims `company_*`, y que el API acepte una llamada con él. | pendiente |
 | T5 | S4b | Pantalla de escaneo (CameraX + ML Kit) y búsqueda de variante sobre el endpoint existente; medir si la ambigüedad del `LIKE` obliga a un endpoint exacto. | pendiente |
@@ -113,3 +113,22 @@ Las dos correcciones viven en el scaffold **sin commitear**: la rama sigue lleva
 registro, y el scaffold espera en el worktree a que la plataforma 37.1 exista para poder declarar
 algo con la evidencia que S7 exige. No hay APK, así que no hay tarea de este registro que se pueda
 dar por hecha.
+
+**L10** — El humano autorizó la ruta `/home/leo3nava/Android/Sdk` y la aceptación de las licencias de
+Google, que es lo que `L8` daba por decisión suya y `L9` dejaba pendiente. Con eso, el bloqueo se
+cerró en dos pasos y ninguno fue de código:
+
+1. El SDK estaba **mucho más completo** que lo que decía `L9`: `cmdline-tools/latest` (versión 24.0.0)
+   con `sdkmanager`, `platform-tools/37.0.3`, `build-tools/37.0.0` y `platforms/android-37.0`, con la
+   licencia `android-sdk-license` ya aceptada. Lo único que faltaba era la plataforma **37.2**, que
+   `sdkmanager --list` ofrecía junto con `android-37.1` y las tres betas de la 37.2.
+2. `sdkmanager --sdk_root=… "platforms;android-37.2"` la instaló (`platform-37.2_r02.zip`).
+
+Con `platforms/android-37.2` presente y `compileSdkMinor = 2` en el bloque `android`, el build que
+`L9` había dejado en rojo pasó a **`BUILD SUCCESSFUL in 24s`**, 36 tasks (21 ejecutadas), y produjo
+`app/build/outputs/apk/debug/app-debug.apk`.
+
+`T1` y `T2` quedan cerradas con eso. Lo que queda **no** es toolchain: `S4` pide verificar en un
+dispositivo o emulador el token con sus claims, el escaneo, la venta y el cobro, y esta máquina no
+tiene `adb` en PATH ni un AVD creado, así que `S7` sigue impidiendo declarar ninguna de esas fases.
+El scaffold sigue **sin commitear** en esta rama: lo que viaja es este registro.
