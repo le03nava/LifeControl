@@ -4,10 +4,12 @@ Spike de una app Android nativa para el punto de venta de mostrador: login, esca
 barras, venta y cobro, contra el API **sin modificar**. Es la primera fase de una serie; las demás
 fases se abren cuando esta cierre.
 
-**Status**: blocked — no hay código todavía porque la máquina de desarrollo no tiene Android SDK
-(`ANDROID_HOME` sin definir, sin `adb`/`sdkmanager`/Android Studio) y sin toolchain no hay build ni
-verificación posible. Ninguna tarea de este registro se puede dar por hecha hasta que exista, y
-todas las demás esperan detrás de esa.
+**Status**: blocked — el scaffold existe y el toolchain también, así que lo que falta no es "tener
+Android SDK": la plataforma instalada es la **36** y las dependencias resueltas exigen **`compileSdk`
+≥ 37.1**, que hay que instalar con `sdkmanager`. Ninguna tarea de este registro se puede dar por hecha
+hasta que exista, y todas las demás esperan detrás de esa. Medido el 2026-12-09 con tres corridas de
+`./gradlew :app:assembleDebug` (`L9`); la versión anterior de este párrafo afirmaba que no había
+código y que faltaba el SDK entero, y las dos cosas eran falsas.
 **Created**: 2026-12-03 · **Risk**: item 5 — agrega un tercer componente con su propio build y su
 propio workflow, y exige instalar un toolchain que hoy no está.
 
@@ -47,8 +49,8 @@ leída en el código no reemplazan la corrida en dispositivo. Si el toolchain fa
 
 | ID | Specs | Task | Evidence |
 | --- | --- | --- | --- |
-| T1 | S7 | Resolver el toolchain: Android SDK + build-tools en la máquina de desarrollo, o un runner que las tenga. Bloqueante de todo lo demás. | pendiente: `ANDROID_HOME` sin definir, sin `adb`, sin `sdkmanager`, sin Android Studio |
-| T2 | S1, S2 | Crear el módulo hermano `life-control-app-android/` (Gradle + Kotlin DSL + Compose) que ensamble un APK. | pendiente: `gradle assembleDebug` |
+| T1 | S7 | Instalar la plataforma de SDK **≥ 37.1** (el resto del toolchain ya está). Bloqueante de todo lo demás. | medido `L9`: JDK 21.0.13, Gradle 9.2.1, `gradlew` ejecutable y `sdk.dir=/home/leo3nava/Android/Sdk` presentes; `assembleDebug` llega a ejecutar 19 tasks y falla pidiendo `compileSdk >= 37.1` |
+| T2 | S1, S2 | Crear el módulo hermano `life-control-app-android/` (Gradle + Kotlin DSL + Compose) que ensamble un APK. | scaffold escrito (30 archivos, sin trackear en `feat/android-pos-spike`): manifest, `MainActivity.kt`, `build.gradle.kts`, catálogo de versiones con AGP 9.5.3 / Kotlin 2.5.0, Compose. Dos correcciones aplicadas y medidas en `L9` (plugin `kotlin-android` fuera, `compileSdk` 36 → 37). Pendiente: `assembleDebug` verde |
 | T3 | S3 | Obtener token por password grant contra `life-control-client` y armarlo en un cliente HTTP (Retrofit) apuntado al **gateway**, no al API directo. | pendiente |
 | T4 | S4a | Verificar en el token emitido la audiencia `life-control-api` y los cinco claims `company_*`, y que el API acepte una llamada con él. | pendiente |
 | T5 | S4b | Pantalla de escaneo (CameraX + ML Kit) y búsqueda de variante sobre el endpoint existente; medir si la ambigüedad del `LIKE` obliga a un endpoint exacto. | pendiente |
@@ -96,3 +98,18 @@ filas.
 
 **L8** — T1 quedó bloqueada el 2026-12-03: la máquina tiene Java 21 y Gradle 9.2.1, pero no Android
 SDK. Instalarlo es una decisión del humano, no del agente.
+
+**L9** — Re-medición del bloqueo el 2026-12-09, porque `local.properties` declaraba `sdk.dir` y había
+cachés de Gradle 9.2.1 y 9.9.2 en el scaffold: L8 ya no describía la máquina. Tres corridas de
+`./gradlew :app:assembleDebug` en el worktree:
+
+| # | Error | Lectura |
+| --- | --- | --- |
+| 1 | `Failed to apply plugin 'org.jetbrains.kotlin.android' … no longer required for Kotlin support since AGP 9.0` | el catálogo declara AGP **9.5.3**, que trae Kotlin incorporado; el alias `kotlin-android` sobraba. Removido de `app/build.gradle.kts` |
+| 2 | `compileSdk` 36 insuficiente, pide **≥ 37** — **19 tasks ejecutadas** | el SDK **está** y AGP lo resolvió: el bloqueo no era "no hay Android SDK". `compileSdk` 36 → 37 |
+| 3 | `compileSdk` 37 insuficiente, pide **≥ 37.1** ("for example 37.2") | la plataforma instalada es la 36 y las dependencias resueltas (`core-ktx 1.19.1`, BOM `2026.12.00`) exigen 37.1+. `L8` queda superado: el bloqueo es **una plataforma de SDK**, no el toolchain |
+
+Las dos correcciones viven en el scaffold **sin commitear**: la rama sigue llevando sólo este
+registro, y el scaffold espera en el worktree a que la plataforma 37.1 exista para poder declarar
+algo con la evidencia que S7 exige. No hay APK, así que no hay tarea de este registro que se pueda
+dar por hecha.
