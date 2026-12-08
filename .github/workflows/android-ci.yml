@@ -1,0 +1,64 @@
+name: Android CI
+
+# Answers one question about `life-control-app-android/`: does the module still build and pass its
+# own lint gate? Until this file existed no workflow filtered that module's paths — the four
+# component workflows filter their own components, and this one was none of the four — so a broken
+# Kotlin file merged into `main` with every check green.
+#
+# Every `uses:` is pinned to a commit SHA with the released tag in a trailing comment:
+# `.github/scripts/tests/workflow-pins.test.sh` fails when one goes back to a mutable ref. The token
+# stays read-only because nothing here writes to the repository.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'life-control-app-android/**'
+      - '.github/workflows/android-ci.yml'
+  pull_request:
+    paths:
+      - 'life-control-app-android/**'
+      - '.github/workflows/android-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        # The module is its own build with its own wrapper: the root build was deleted in #894, so
+        # `./gradlew` only exists inside `life-control-app-android/`.
+        working-directory: life-control-app-android
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          java-version: '21'
+          distribution: temurin
+          cache: gradle
+
+      # The platform is not a free choice. `app/build.gradle.kts` compiles against `compileSdk = 37`
+      # with `compileSdkMinor = 2`, and 37.1/37.2 ship as separate packages, so the id is
+      # `platforms;android-37.2` and not `platforms;android-37`. A runner that installed android-36
+      # would fail with a resolver error that reads like a code defect, which is why
+      # `.github/scripts/tests/android-ci-wiring.test.sh` asserts this pairing offline.
+      - name: Set up the Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platforms;android-37.2 build-tools;37.0.0'
+
+      - name: Assemble the debug APK
+        run: ./gradlew --no-daemon assembleDebug
+
+      - name: Lint
+        run: ./gradlew --no-daemon lintDebug
