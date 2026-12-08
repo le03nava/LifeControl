@@ -233,9 +233,10 @@ Two consequences cost a delivery attempt each to discover, and both follow from 
 | Allow rebasing | off | A rebase does the same. |
 | Automatically delete head branches (`delete_branch_on_merge`) | off while any chain is open | Deleting the base branch of an open pull request closes it with no retarget (`.agents/skills/project-conventions/references/pr-chains.md`). |
 
-**Why the four component checks are not required.** `.github/workflows/api-ci.yml` (`Static analysis`,
+**Why the five component checks are not required.** `.github/workflows/api-ci.yml` (`Static analysis`,
 `Test`), `.github/workflows/gateway-ci.yml` (`Check`),
-`.github/workflows/angular-ci.yml` (`Lint & Build`, `Unit tests`, `Coverage`) and
+`.github/workflows/angular-ci.yml` (`Lint & Build`, `Unit tests`, `Coverage`),
+`.github/workflows/android-ci.yml` (`Build`) and
 `.github/workflows/docker-build-integrity.yml` (`Shell & Artifact Integrity`) filter by
 `paths:` under `pull_request`, so each check context reports only when a matching path changed. A
 required check that never reports stays *Pending* and blocks the pull request, so requiring a
@@ -243,7 +244,8 @@ path-filtered job would block every pull request that does not touch its compone
 markdown-only change would never merge. They still run when their paths match and on `push` to
 `main`. After the split, no two component workflows report a job with the same `name:` — `Static
 analysis` and `Test` for `api-ci.yml`, `Check` for `gateway-ci.yml`, `Lint & Build`, `Unit tests`
-and `Coverage` for `angular-ci.yml`, `Shell & Artifact Integrity` for `docker-build-integrity.yml`
+and `Coverage` for `angular-ci.yml`, `Build` for `android-ci.yml`, `Shell & Artifact Integrity` for
+`docker-build-integrity.yml`
 — and none of them is in the required set as long as the path filters stand.
 
 **A workflow change is not retroactive.** A check runs the workflow file from the tree of *that*

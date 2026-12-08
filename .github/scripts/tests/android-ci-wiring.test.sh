@@ -159,11 +159,19 @@ else
 fi
 
 echo "== the trigger-parity suite reaches this workflow =="
-if grep -Fq -- 'android-ci.yml' "$PARITY"; then
-	pass "workflow-trigger-parity.test.sh names android-ci.yml"
-else
-	fail "workflow-trigger-parity.test.sh does not name android-ci.yml, so no suite checks its triggers"
-fi
+# The `for workflow in ...` line, not the file. A whole-file grep is satisfied by a comment that
+# names the workflow, and the failure this assertion exists for is precisely a missing list entry:
+# measured, restoring the four-item list while adding a comment `# android-ci.yml is registered later.`
+# left the whole-file version green with the workflow unchecked.
+PARITY_LIST=" $(sed -n 's/^for workflow in \(.*\); do$/\1/p' "$PARITY") "
+case "$PARITY_LIST" in
+*" android-ci.yml "*)
+	pass "workflow-trigger-parity.test.sh lists android-ci.yml"
+	;;
+*)
+	fail "workflow-trigger-parity.test.sh does not list android-ci.yml, so no suite checks its triggers"
+	;;
+esac
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
