@@ -2,7 +2,7 @@
 # ============================================
 # LifeControl - CI trigger parity
 # ============================================
-# Answers one question about the four component workflows: do `push` and `pull_request`
+# Answers one question about the component workflows: do `push` and `pull_request`
 # filter the same paths?
 #
 # Before this suite existed, angular-ci, api-ci, docker-build-integrity and gateway-ci each
@@ -185,8 +185,8 @@ paths_include() {
 	extract_paths "$1" "$2" | tr -d "'\"" | grep -Fxq -- "$3"
 }
 
-echo "== the four component workflows filter the same paths on both triggers =="
-for workflow in angular-ci.yml api-ci.yml docker-build-integrity.yml gateway-ci.yml; do
+echo "== the five component workflows filter the same paths on both triggers =="
+for workflow in android-ci.yml angular-ci.yml api-ci.yml docker-build-integrity.yml gateway-ci.yml; do
 	file="$WORKFLOWS/$workflow"
 	if [ ! -r "$file" ]; then
 		fail "$workflow exists"
