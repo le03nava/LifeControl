@@ -48,6 +48,16 @@ dependencies {
     implementation(libs.retrofit)
     implementation(libs.retrofit.converter.gson)
     implementation(libs.kotlinx.coroutines.android)
+
+    // S1: CameraX for the preview and the frame analysis, ML Kit for the barcode decoding.
+    // The bundled ML Kit artifact is deliberate: the unbundled one depends on an updated Play
+    // Services at runtime, which a bare emulator image may not have.
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
+    implementation(libs.mlkit.barcode.scanning)
+
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation(libs.junit)
 }
