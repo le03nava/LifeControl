@@ -86,12 +86,13 @@ extending it is a Gradle-version decision, not a CI one.
 - **L4** — there is no precedent for an Android SDK in CI: `grep -ri "sdkmanager\|ANDROID_HOME\|
   setup-android" .github/` finds nothing, so this is the first third-party action added to the
   vocabulary since `pin-enforcement`, and it enters under the same rule (40-hex SHA + tag comment).
-- **L5** — deferred, not dropped: the workflow has not run on GitHub yet. Its first pull-request run
-  is the observation that closes S4 on a real runner rather than on the machine that measured it —
-  including whether that action's `packages` input accepts the space-separated list, whether the
-  wrapper downloads its own distribution there, and whether `assembleDebug`/`lintDebug` pass on
-  `ubuntu-latest` — and
-  `gradle-pins.test.sh` still freezes two wrappers (S8).
+- **L5** — the runner half closed itself on the first run. `Android CI / Build` ran on pull request
+  #1091 (run `47966302481`) and **succeeded in 2m40s**, which is the observation S4 was missing: the
+  `packages` input accepts that space-separated list, the wrapper downloads its own distribution on
+  `ubuntu-latest`, and `assembleDebug` plus `lintDebug` pass there. What the run does **not** prove is
+  that a compile error in the module fails it — the module compiles today; that half stays inferred
+  from the commands, not observed. Still deferred: `gradle-pins.test.sh` freezes two wrappers and not
+  this third one (S8).
 - **L6** — the offline gate was measured, not assumed: `for s in .github/scripts/tests/*.test.sh; do
   "$s"; done` reports **20 suites, 0 failed, 619 assertions** on this tree, and
   `koalaman/shellcheck:v0.11.0` — the image the guard pins — reports no finding on the new suite.
@@ -111,3 +112,8 @@ extending it is a Gradle-version decision, not a CI one.
   `life-control-app-android/gradle/libs.versions.toml`, not the root catalog). The fourth advisory —
   `AGENTS.md`'s `## Development Commands` has no Android section while `CONTRIBUTING.md` sends the
   reader there — is pre-existing and left to the unit that documents the module.
+- **L9** — delivery, dated 2026-12-08: pull request **#1091** (`type:chore`, `Closes #1090`), three
+  commits, 408 authored lines. Four checks green on the branch head: `Android CI / Build` (2m40s),
+  `Shell & Artifact Integrity` (40s), `Exactly one type:* label` and `A linked, approved issue`. The
+  merge commit is the evidence a later reader cites; this entry records what was observed, not a
+  promise about the merge.
