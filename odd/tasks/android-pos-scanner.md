@@ -167,3 +167,16 @@ de barras nunca se observó —el scene virtual del AVD no tiene ninguno al que 
 nunca corrió para esta rama**, porque las tres primeras versiones del trabajo están locales: los 17
 tests y el lint de arriba son de esta máquina, y el paso de CI que los corre en `ubuntu-latest` es
 justamente lo que el primer push va a medir.
+
+**L9** — el primer run de CI sobre este código, que es la mitad que `L8` dejaba sin medir: **cuatro
+checks verdes** en PR #1093. `Android CI / Build` —el job que ahora corre `assembleDebug`,
+`lintDebug` **y** `testDebugUnitTest`— **3m38s** (run `48102991910`, job `147607036600`) sobre
+`ubuntu-latest`, o sea que el `packages: 'platforms;android-37.2 build-tools;37.0.0'` del workflow
+alcanza para compilar, lintear y correr los 17 tests fuera de esta máquina; `Shell & Artifact
+Integrity` **53s** (run `48102991745`), que es el que levanta `android-ci-wiring.test.sh` y la suite
+entera de `.github/scripts/tests/`; y el `PR Label Guard` con sus dos checks, `A linked, approved
+issue` **16s** y `Exactly one type:* label` **1m02s** (run `48102991909`).
+
+Sigue **UNOBSERVED** sólo la decodificación de un código de barras real, por la razón de `L7`: el
+scene virtual del AVD no tiene ninguno al que apuntar. Eso no lo puede cerrar CI, así que va dicho
+como límite del corte y no como pendiente de un push.
