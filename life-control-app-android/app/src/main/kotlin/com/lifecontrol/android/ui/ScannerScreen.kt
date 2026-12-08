@@ -275,7 +275,17 @@ private fun CameraPreview(armed: Boolean, onBarcode: (String) -> Unit) {
     }
 
     val previewView = remember {
-        PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
+        PreviewView(context).apply {
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+            // Measured on the emulator before this line existed: with the default `PERFORMANCE`
+            // implementation the preview is a SurfaceView, which composes in its own layer and ignores
+            // the layout slot of its AndroidView — the picture painted from y≈149 while the node's bounds
+            // were [42,474][1038,1157], covering the store line and the session facts above it in this
+            // scrollable column. `COMPATIBLE` is the TextureView-backed mode, which honours the bounds and
+            // the clipping, at the cost of one extra composite pass. Inside a scrolling screen that is the
+            // trade this needs, not a preference.
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
     }
     val analysisExecutor: ExecutorService = remember { Executors.newSingleThreadExecutor() }
     val scanner = remember { BarcodeScanning.getClient() }
