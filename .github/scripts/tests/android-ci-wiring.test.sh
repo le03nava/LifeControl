@@ -9,6 +9,7 @@
 #   2. does it install anything at all — or did the substitution below silently match nothing?
 #   3. does its `paths:` filter name the module it exists for, and does the build run there?
 #   4. is the workflow named in `workflow-trigger-parity.test.sh`, so the parity rule reaches it?
+#   5. does it run the module's JVM unit tests, or do they only ever run on a laptop?
 #
 # (3) is not the same question the parity suite asks. Parity compares the two triggers against each
 # other and requires both lists to be non-empty, so a workflow that filtered only
@@ -156,6 +157,32 @@ if grep -Fq -- 'working-directory: life-control-app-android' "$STRIPPED"; then
 	pass "the build runs in life-control-app-android"
 else
 	fail "the build does not run in life-control-app-android"
+fi
+
+echo "== the workflow runs the module's unit tests =="
+# (5) closes the gap a test-only branch has by default: `testImplementation(junit)` in the module and a
+# test source set are exactly what a workflow that only assembles and lints never executes. The rule the
+# module's tests assert is not visible from `assembleDebug` — it compiles either way.
+runs_unit_tests() {
+	grep -Fq -- 'testDebugUnitTest' "$1"
+}
+if runs_unit_tests "$STRIPPED"; then
+	pass "the workflow runs the module's unit tests"
+else
+	fail "the workflow never runs the module's unit tests, so a red test merges green"
+fi
+
+NOTESTS="$TMP/no-tests.yml"
+sed 's/testDebugUnitTest/assembleDebug/' "$STRIPPED" >"$NOTESTS"
+if cmp -s "$STRIPPED" "$NOTESTS"; then
+	fail "the no-test probe changed nothing, so it proves nothing"
+else
+	pass "the no-test probe removed the unit-test step"
+fi
+if runs_unit_tests "$NOTESTS"; then
+	fail "the unit-test check accepts a workflow that runs no tests"
+else
+	pass "the unit-test check rejects a workflow that runs no tests"
 fi
 
 echo "== the trigger-parity suite reaches this workflow =="

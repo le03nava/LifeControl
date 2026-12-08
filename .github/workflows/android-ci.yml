@@ -62,3 +62,10 @@ jobs:
 
       - name: Lint
         run: ./gradlew --no-daemon lintDebug
+
+      # S6 of `odd/tasks/android-pos-scanner.md`: the module's JVM tests are a gate, not a local
+      # convenience. `assembleDebug` compiles a test source set without running it, so without this
+      # step the selection and store rules the scanner rests on would be asserted on a laptop only.
+      # `android-ci-wiring.test.sh` fails when this line disappears, so it cannot be dropped quietly.
+      - name: Unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest
