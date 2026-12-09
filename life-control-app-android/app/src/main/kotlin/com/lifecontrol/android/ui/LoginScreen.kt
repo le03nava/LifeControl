@@ -31,7 +31,7 @@ private sealed interface LoginState {
 }
 
 @Composable
-fun LoginScreen(repository: LoginRepository? = null) {
+fun LoginScreen(repository: LoginRepository? = null, onSignedIn: (Session) -> Unit = {}) {
     val repo = remember { repository ?: LoginRepository.create() }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -72,6 +72,7 @@ fun LoginScreen(repository: LoginRepository? = null) {
                         onSuccess = { LoginState.Success(it) },
                         onFailure = { LoginState.Failed(it.message ?: "the token request failed") },
                     )
+                    (state as? LoginState.Success)?.let { signedIn -> onSignedIn(signedIn.session) }
                 }
             },
         ) {
@@ -80,12 +81,8 @@ fun LoginScreen(repository: LoginRepository? = null) {
 
         when (val current = state) {
             is LoginState.Failed -> Text(current.message, color = MaterialTheme.colorScheme.error)
-            is LoginState.Success -> {
-                Text("Token issued — T4 facts", style = MaterialTheme.typography.titleSmall)
-                current.session.facts.describe().forEach {
-                    Text(it, style = MaterialTheme.typography.bodySmall)
-                }
-            }
+            // The claims the token carries are shown by the scanner, which is where they are now read
+            // for something: the store the search runs inside (`StoreSelector`).
             else -> Unit
         }
     }
