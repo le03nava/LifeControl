@@ -16,7 +16,8 @@ package com.lifecontrol.api.fiscal.model;
  * keys, certificates or signatures; {@code com.lifecontrol.api.fiscal.seal.CfdiSealer} produces them and
  * implements no XML. This record is the value they meet in.</p>
  *
- * @param noCertificado the serial of the signing certificate in <b>decimal</b>, {@code Comprobante/@NoCertificado}
+ * @param noCertificado the certificate number as the authority reads it — the digits the DER serial carries, or
+ *     that serial in decimal when its bytes are not digits — {@code Comprobante/@NoCertificado}
  * @param certificado the certificate's DER in base 64, {@code Comprobante/@Certificado}
  */
 public record IssuerCertificate(String noCertificado, String certificado) {}
