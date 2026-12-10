@@ -71,9 +71,9 @@ vacío no deja orden huérfana en la base.
 
 | ID | Specs | Task | Evidence |
 | --- | --- | --- | --- |
-| T1 | S6, S7, S8 | Las reglas puras, **test-first**: money exacta sin `Double`, el plan de pagos que cierra el `totalAmount` del servidor, el filtro de medios habilitados y la línea armada desde la fila escaneada | `eae0520e` · `app/src/test/kotlin/com/lifecontrol/android/cart/` |
-| T2 | S1, S9 | `SalesOrderApi`, `PaymentMethodApi` y `CartRepository`: alta perezosa, alta de línea, cobro y el mapeo de errores HTTP a mensajes accionables | `9db3b3bf` + `13f9b142` · `data/SalesOrderApi.kt`, `data/PaymentMethodApi.kt`, `data/CartRepository.kt` |
-| T3 | S1, S2, S4 | `CartScreen` y el cableado: «Add to cart» desde el resultado exacto del escaneo, totales del servidor en pantalla y el cobro | `b4e455a1` + `2ae191e9` · `ui/CartScreen.kt`, `ui/ScannerScreen.kt`, `MainActivity.kt` |
+| T1 | S6, S7, S8 | Las reglas puras, **test-first**: money exacta sin `Double`, el plan de pagos que cierra el `totalAmount` del servidor, el filtro de medios habilitados y la línea armada desde la fila escaneada | `#1097` · `app/src/test/kotlin/com/lifecontrol/android/cart/` |
+| T2 | S1, S9 | `SalesOrderApi`, `PaymentMethodApi` y `CartRepository`: alta perezosa, alta de línea, cobro y el mapeo de errores HTTP a mensajes accionables | `#1098` + `#1099` · `data/SalesOrderApi.kt`, `data/PaymentMethodApi.kt`, `data/CartRepository.kt` |
+| T3 | S1, S2, S4 | `CartScreen` y el cableado: «Add to cart» desde el resultado exacto del escaneo, totales del servidor en pantalla y el cobro | `#1100` + `#1101` · `ui/CartScreen.kt`, `ui/ScannerScreen.kt`, `MainActivity.kt` |
 | T4 | S5 | Verificación corriendo el APK en el emulador contra el stack de dev: venta creada, línea cargada y documento cobrado | `L9` · `SO-202612-00003` y `SO-202612-00004` leídas del API |
 | T5 | — | El header con su veredicto y la evidencia final del registro | this record |
 
@@ -146,9 +146,11 @@ huérfano si el operador lo abandona; el mensaje lo dice. `T7`/`T8` no lo hereda
 purga de borradores en el servidor y agregarla sería una unidad propia.
 
 **L7** — los cortes de `T1` y `T2` quedaron en **tres commits** en `feat/android-pos-cart`, porque 1.046
-líneas authored en un solo commit no son una unidad revisable: `eae0520e` = las reglas puras y sus tres
-tests (451 líneas, `T1`); `9db3b3bf` = `ServerErrors` + su test (182, la mitad de `T2` que se lee sola);
-`13f9b142` = `SalesOrderApi` + `PaymentMethodApi` + `CartRepository` (413, el resto de `T2`). El orden no
+líneas authored en un solo commit no son una unidad revisable: el primero (patch-id `cdae248eef2e8db9b038e4fa23349e65768ef82f`, PR `#1097`) = las reglas puras y sus
+tres tests (451 líneas, `T1`); el segundo (patch-id `0ae1f35095fbfaa627561f3465b5fb178570c520`,
+`#1098`) = `ServerErrors` + su test (182, la mitad de `T2` que se lee sola); el tercero (patch-id
+`187b6ccd02df7015b59b2eee317d7910bdaeaa75`, `#1099`) = `SalesOrderApi` + `PaymentMethodApi` +
+`CartRepository` (413, el resto de `T2`). El orden no
 es cosmético: las únicas referencias cruzadas van **de datos hacia reglas** (`CartRepository` importa
 `cart.*`, `SalesOrderApi` importa `PlannedPayment`), así que los dos primeros commits compilan solos y
 ninguno deja un `cart/` colgado de `data/`. La verificación se observó **antes** de commitear, la misma
@@ -160,8 +162,10 @@ Este registro **no** viaja en los tres cortes: su párrafo `**Status**:` recién
 veredicto verdadero en `T5`, y un header que abra con `implemented` hoy afirmaría `T3`–`T5`. Se commitea
 en el cierre de la misma rama, o sea en el mismo PR.
 
-**L8** — `T3` cerrada en dos commits: `b4e455a1` = `ui/CartScreen.kt` (502 líneas, el estado del carrito y la
-pantalla), `2ae191e9` = el cableado de `ui/ScannerScreen.kt` + `MainActivity.kt` (121). Se cortó así y no en
+**L8** — `T3` cerrada en dos commits: el primero (patch-id `0b25c16cccbeb4e03a921a20b5e359cd44fec4fb`, PR
+`#1100`) = `ui/CartScreen.kt` (502 líneas, el estado del carrito y la pantalla); el segundo (patch-id
+`a2969dcd91ca8c2db220c61c972e5a11e5f5a12e`, `#1101`) = el cableado de `ui/ScannerScreen.kt` +
+`MainActivity.kt` (121). Se cortó así y no en
 uno porque 623 líneas no son una unidad revisable, y el corte además **compila en las dos mitades**: la
 pantalla nueva no nombra al escáner, y el escáner sólo toca `CartState` en el segundo commit. La
 verificación es la del padre, no la del worker: `:app:testDebugUnitTest --rerun` **47** tests
