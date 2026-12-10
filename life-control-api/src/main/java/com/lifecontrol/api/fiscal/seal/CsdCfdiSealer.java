@@ -71,8 +71,8 @@ public final class CsdCfdiSealer implements CfdiSealer {
      */
     public CsdCfdiSealer(CsdProperties properties) {
         var x509 = certificateOf(properties.certificado());
-        this.certificate = new IssuerCertificate(
-                x509.getSerialNumber().toString(), Base64.getEncoder().encodeToString(encodedOf(x509)));
+        this.certificate =
+                new IssuerCertificate(noCertificadoOf(x509), Base64.getEncoder().encodeToString(encodedOf(x509)));
         this.privateKey = privateKeyOf(properties.llave(), properties.password());
         this.cadenaOriginal = new CadenaOriginal();
     }
@@ -112,6 +112,46 @@ public final class CsdCfdiSealer implements CfdiSealer {
         } catch (CertificateException notACertificate) {
             throw FiscalCsdUnreadableException.ofCertificate(CERTIFICATE_PROPERTY, notACertificate);
         }
+    }
+
+    /**
+     * The certificate number the document declares, read the way the authority reads it — the serial's own bytes
+     * when those bytes are the digits of the number, and that serial's decimal value when they are not.
+     *
+     * <p><b>Why the two readings are not interchangeable, stated as the rejection they produce.</b> SAT's CSDs
+     * carry the certificate number <b>as the DER {@code serialNumber} bytes</b> — for its test CSD of
+     * {@code EKU9003173C9} those bytes are the twenty ASCII digits {@code 30001000000500003416} — while
+     * {@code BigInteger.toString()} renders the same twenty bytes as one decimal integer,
+     * {@code 292233162870206001759766198462772978647764840758}. Declaring the second against a {@code Certificado}
+     * that carries the first is what the stamping authority answers with {@code 303 El número de certificado no
+     * corresponde al Certificado de Sello Digital incluido en el CFDI}, which is a <b>number</b> mismatch and not a
+     * configuration mistake: both attributes come from the one certificate this class read (issue #1095).</p>
+     *
+     * <p><b>Why a serial that is not digits keeps the decimal reading.</b> A certificate whose serial is a plain
+     * integer — the ordinary case for anything not issued by the SAT — has no textual number to state, and the
+     * decimal rendering is exactly what this class declared before, so nothing about those certificates changes.
+     * The test's first fixture is that case, and it keeps asserting it.</p>
+     *
+     * <p><b>What the leading zero byte is.</b> {@link java.math.BigInteger#toByteArray()} writes the two's-complement
+     * form, so a positive value whose high bit is set carries one extra {@code 0x00} in front. It is stripped before
+     * the bytes are read as text: it is a sign byte, not part of the serial.</p>
+     *
+     * @param certificate the certificate whose DER the document also states as {@code Certificado}
+     * @return the certificate number, as the authority reads it
+     */
+    private static String noCertificadoOf(X509Certificate certificate) {
+        var serial = certificate.getSerialNumber();
+        var bytes = serial.toByteArray();
+        var start = bytes.length > 1 && bytes[0] == 0 ? 1 : 0;
+        if (start == bytes.length) {
+            return serial.toString();
+        }
+        for (var index = start; index < bytes.length; index++) {
+            if (bytes[index] < '0' || bytes[index] > '9') {
+                return serial.toString();
+            }
+        }
+        return new String(bytes, start, bytes.length - start, StandardCharsets.US_ASCII);
     }
 
     /**
