@@ -10,7 +10,7 @@ abierta como `S4c`. El servidor no se toca: se consumen endpoints que ya existen
 tres endpoints y las librerías (Retrofit, Gson) ya existen en el módulo. Escribe una venta real en la
 base de **dev**, que es un dataset descartable y no una migración.
 
-**Status**: implemented — el carrito existe en `feat/android-pos-cart` en cinco commits y se verificó
+**Status**: implemented — el carrito existe, en cinco slices encadenados, y se verificó
 corriendo el APK en el emulador `medium_phone` contra el stack de dev, donde **dos ventas** quedaron
 cobradas y leídas de vuelta del servidor (no de la pantalla): `SO-202612-00003` con una línea y total
 `108.0`, y `SO-202612-00004` con dos líneas en el mismo documento y total `216.0`, las dos `COMPLETED`
@@ -214,3 +214,14 @@ tiene cuatro métodos y **ninguno retirado**, así que `S8` no se pudo ver recha
 false` — eso lo cubren los cinco tests de `PaymentMethods`; y la cámara no decodificó ningún código, así
 que el camino verificado es la entrada manual igual que en la fase anterior. El carrito de dos líneas
 quedó cobrado, no abandonado: dev no gana un documento huérfano por esta corrida.
+
+**L10** — entrega, 2026-12-10. La cadena se cortó en **cinco** slices porque 1.893 líneas authored
+no entran en el presupuesto de ~400 por PR, y cada corte se lee solo:  reglas puras (451 líneas,
+base `main`),  mapeo de errores (182, base la anterior),  capa de datos (413), 
+pantalla del carrito (502),  cableado del escaneo + este registro (341). Las ramas son
+`feat/android-pos-cart-{rules,errors,data,screen,wiring}`, cada una desde la anterior, y el orden de
+merge es el de esa lista: los cuatro primeros slices llevan `Refs #1096` con su declaración
+`Part of a chain: #1096` y se retargetean a `main` antes de mergear, y sólo el último lleva
+`Closes #1096`. La cadena existe contra el issue **#1096**, aprobado con `status:approved` por
+instrucción explícita del humano, y el parámetro del repositorio que cierra PRs hijos
+(`delete_branch_on_merge`) está en **false**, así que mergear un padre no puede cerrar un hijo.
