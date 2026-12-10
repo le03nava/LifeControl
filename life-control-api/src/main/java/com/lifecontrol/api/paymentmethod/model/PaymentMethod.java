@@ -35,6 +35,24 @@ public class PaymentMethod extends Auditable {
     @Column(name = "is_cash", nullable = false)
     private Boolean isCash = false;
 
+    /**
+     * The authority's {@code c_FormaPago} code for this method — {@code 01} cash, {@code 03} transfer, {@code 04}
+     * credit card, {@code 28} debit card — which is what an {@code Ingreso} CFDI states in {@code FormaPago}
+     * ({@code S1} of {@code odd/tasks/cfdi-payment-form.md}).
+     *
+     * <p><b>Stored, never derived from {@link #paymentMethodName}.</b> The name is presentation and an operator
+     * may rewrite it; the code is the value the authority reads, and reading it off the name would be the
+     * recollection ADR-0007 decision 11 forbids. The whole reason this column exists is that the four seeded
+     * rows ({@code V3:384-398}) carried nothing but display names.</p>
+     *
+     * <p><b>Nullable on purpose, and the refusal lives elsewhere.</b> {@code V117} gives it no default and no
+     * {@code NOT NULL}: a method without a code stays possible, so the catalog edit of an operator who has not
+     * looked the code up yet is not refused. What refuses is the stamp — a sale paid with this method is
+     * refused <b>by name</b>, never sent with the attribute missing ({@code S3}).</p>
+     */
+    @Column(name = "sat_payment_form_code", length = 2)
+    private String satPaymentFormCode;
+
     // Default constructor for JPA
     public PaymentMethod() {}
 
@@ -59,6 +77,10 @@ public class PaymentMethod extends Auditable {
         return isCash;
     }
 
+    public String getSatPaymentFormCode() {
+        return satPaymentFormCode;
+    }
+
     // Setters
     public void setId(UUID id) {
         this.id = id;
@@ -78,6 +100,10 @@ public class PaymentMethod extends Auditable {
 
     public void setIsCash(Boolean isCash) {
         this.isCash = isCash;
+    }
+
+    public void setSatPaymentFormCode(String satPaymentFormCode) {
+        this.satPaymentFormCode = satPaymentFormCode;
     }
 
     // Builder pattern
@@ -110,6 +136,11 @@ public class PaymentMethod extends Auditable {
 
         public Builder isCash(Boolean isCash) {
             paymentMethod.isCash = isCash;
+            return this;
+        }
+
+        public Builder satPaymentFormCode(String satPaymentFormCode) {
+            paymentMethod.satPaymentFormCode = satPaymentFormCode;
             return this;
         }
 
