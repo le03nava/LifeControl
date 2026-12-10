@@ -3,6 +3,10 @@
 Dos defectos de la configuración de alerting provisionada, medidos el 2026-12-10 sobre el stack de dev
 en `0b8c78c6`. El issue es **#1103**.
 
+**Status**: implemented — la anotación guardada y el remedio reescrito, con las aserciones que
+impiden que vuelvan a entrar. Lo único que este corte **no** observó —el texto renderizado dentro de
+un aviso de error real— está declarado en el log en vez de contado como verde.
+
 **Created**: 2026-12-10 · **Risk**: none — son dos archivos de configuración y las aserciones que los
 protegen; no hay código de servicio, contrato ni dependencia nueva.
 
