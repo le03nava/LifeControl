@@ -2,7 +2,7 @@
 # ============================================
 # LifeControl - CI trigger parity
 # ============================================
-# Answers one question about the four component workflows: do `push` and `pull_request`
+# Answers one question about the component workflows: do `push` and `pull_request`
 # filter the same paths?
 #
 # Before this suite existed, angular-ci, api-ci, docker-build-integrity and gateway-ci each
@@ -185,8 +185,8 @@ paths_include() {
 	extract_paths "$1" "$2" | tr -d "'\"" | grep -Fxq -- "$3"
 }
 
-echo "== the four component workflows filter the same paths on both triggers =="
-for workflow in angular-ci.yml api-ci.yml docker-build-integrity.yml gateway-ci.yml; do
+echo "== the five component workflows filter the same paths on both triggers =="
+for workflow in android-ci.yml angular-ci.yml api-ci.yml docker-build-integrity.yml gateway-ci.yml; do
 	file="$WORKFLOWS/$workflow"
 	if [ ! -r "$file" ]; then
 		fail "$workflow exists"
@@ -210,6 +210,29 @@ for workflow in angular-ci.yml api-ci.yml docker-build-integrity.yml gateway-ci.
 		printf '  pull_request list:\n'
 		extract_paths "$file" pull_request | sed 's/^/    /'
 	fi
+done
+
+echo "== every path-filtered workflow is named in the list above =="
+# That `for workflow in ...` line is literal, and nothing failed when it was short: a workflow added
+# to `.github/workflows/` without an entry was read as "not a component workflow", so no assertion
+# touched its `paths:` blocks and no output said so. Iterating the directory above instead would make
+# the list self-healing, but it would also silently widen what "the component workflows" means to any
+# workflow that happens to declare `paths:` — the label guard must never be pulled in by accident. The
+# gap is reported instead, so a new path-filtered workflow is added to that line on purpose.
+COMPONENT_LIST=" $(sed -n 's/^for workflow in \(.*\); do$/\1/p' "${BASH_SOURCE[0]}") "
+for candidate in "$WORKFLOWS"/*.yml; do
+	candidate_name="$(basename "$candidate")"
+	if [ -z "$(extract_paths "$candidate" pull_request)" ]; then
+		continue
+	fi
+	case "$COMPONENT_LIST" in
+	*" $candidate_name "*)
+		pass "$candidate_name filters paths and is named in the list above"
+		;;
+	*)
+		fail "$candidate_name filters paths but is not named in the list above, so nothing checks its triggers"
+		;;
+	esac
 done
 
 echo "== the label guard stays unfiltered =="

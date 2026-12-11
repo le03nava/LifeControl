@@ -51,12 +51,29 @@ class FiscalCsdSealerTest {
     /** The committed fixture certificate: the serial and the bytes a document states. */
     private static final String FIXTURE = "fiscal/csd/cadena-original-fixture.crt.der";
 
+    /**
+     * The committed fixture whose DER serial is the twenty bytes of a SAT certificate number, which is how SAT's own
+     * CSDs carry theirs (`fiscal/csd/README.md`).
+     */
+    private static final String ASCII_SERIAL_FIXTURE = "fiscal/csd/ascii-serial-fixture.crt.der";
+
+    /** The certificate number the ASCII-serial fixture carries, as the authority publishes it. */
+    private static final String ASCII_SERIAL_NUMBER = "30001000000500003416";
+
+    /**
+     * What reading those same serial bytes as an integer states instead — the value a rejected stamp declares, and
+     * the reason this case exists.
+     */
+    private static final String ASCII_SERIAL_AS_DECIMAL = "292233162870206001759766198462772978647764840758";
+
     /** The algorithm name a PKCS#8 password protection states, and the one the sealer has to open. */
     private static final String PBE_ALGORITHM = "PBEWithHmacSHA256AndAES_256";
 
     private static KeyPair keyPair;
 
     private static byte[] fixtureDer;
+
+    private static byte[] asciiSerialFixtureDer;
 
     private static X509Certificate fixture;
 
@@ -74,6 +91,14 @@ class FiscalCsdSealerTest {
         }
         fixture = (X509Certificate) CertificateFactory.getInstance("X.509")
                 .generateCertificate(new java.io.ByteArrayInputStream(fixtureDer));
+
+        try (InputStream stream =
+                FiscalCsdSealerTest.class.getClassLoader().getResourceAsStream(ASCII_SERIAL_FIXTURE)) {
+            assertThat(stream)
+                    .as("the ASCII-serial certificate fixture is on the test classpath")
+                    .isNotNull();
+            asciiSerialFixtureDer = stream.readAllBytes();
+        }
     }
 
     // ──────────────────────────────────────
@@ -93,6 +118,27 @@ class FiscalCsdSealerTest {
                 .as("Certificado is the certificate's DER in base 64, which is what the authority matches "
                         + "against NoCertificado")
                 .isEqualTo(Base64.getEncoder().encodeToString(fixtureDer));
+    }
+
+    @Test
+    @DisplayName("the certificate number is the digits the certificate carries, not the decimal value of those "
+            + "bytes (issue #1095)")
+    void theCertificateNumberIsTheTextTheCertificateCarriesWhenItsSerialsBytesAreDigits() {
+        var certificate = new CsdCfdiSealer(new CsdProperties(
+                        Base64.getEncoder().encodeToString(asciiSerialFixtureDer),
+                        Base64.getEncoder().encodeToString(keyPair.getPrivate().getEncoded()),
+                        null))
+                .certificate();
+
+        assertThat(certificate.noCertificado())
+                .as("SAT's CSDs carry their certificate number as the serial's bytes, so NoCertificado is that text")
+                .isEqualTo(ASCII_SERIAL_NUMBER);
+        assertThat(certificate.noCertificado())
+                .as("and never the decimal rendering of those same bytes, which no authority recognizes")
+                .isNotEqualTo(ASCII_SERIAL_AS_DECIMAL);
+        assertThat(certificate.certificado())
+                .as("Certificado is still the base 64 DER of the certificate the number came from")
+                .isEqualTo(Base64.getEncoder().encodeToString(asciiSerialFixtureDer));
     }
 
     // ──────────────────────────────────────

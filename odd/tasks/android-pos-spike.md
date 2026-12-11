@@ -4,12 +4,12 @@ Spike de una app Android nativa para el punto de venta de mostrador: login, esca
 barras, venta y cobro, contra el API **sin modificar**. Es la primera fase de una serie; las demás
 fases se abren cuando esta cierre.
 
-**Status**: blocked — el toolchain quedó completo y el scaffold **compila**: `T1` y `T2` están hechas y
-medidas (`L10`), y el APK existe. Lo que falta ahora es más angosto y es de otra clase: **no hay
-dispositivo ni emulador** donde correr las fases de `S4`, y `S7` prohíbe dar algo por funcionando sin
-correrlo, así que `T3`–`T9` no se pueden cerrar con un build verde. Medido el 2026-12-09; las dos
-versiones anteriores de este párrafo se equivocaron en el diagnóstico —primero "no hay código ni SDK",
-después "falta una plataforma de SDK"— y las dos correcciones están en `L9` y `L10` en vez de borradas.
+**Status**: implemented — `T1`–`T4` are done and measured (`L10`–`L12`): the toolchain compiles the
+module, the APK exists, and the token is accepted by the API with the audience and the five claims
+verified through the repo's own provisioning flow. `T5`–`T9` are the phases that follow, and each one
+travels in its own record — `S1` says functionality is added in later phases, not here. The first of
+them is `odd/tasks/android-pos-scanner.md`. Nothing is blocked: the earlier version of this paragraph
+blamed a missing device or emulator, and `L11` measured the emulator running with the APK installed.
 **Created**: 2026-12-03 · **Risk**: item 5 — agrega un tercer componente con su propio build y su
 propio workflow, y exige instalar un toolchain que hoy no está.
 
@@ -53,11 +53,11 @@ leída en el código no reemplazan la corrida en dispositivo. Si el toolchain fa
 | T2 | S1, S2 | Crear el módulo hermano `life-control-app-android/` (Gradle + Kotlin DSL + Compose) que ensamble un APK. | **hecha** `L10`: `BUILD SUCCESSFUL in 24s`, **36 tasks (21 ejecutadas)** y `app/build/outputs/apk/debug/app-debug.apk` producido. Tres correcciones hicieron falta: plugin `kotlin-android` fuera (AGP 9.5.3 lo trae), `compileSdk` 36 → 37 y `compileSdkMinor = 2` (`L9`, `L10`) |
 | T3 | S3 | Obtener token por password grant contra `life-control-client` y armarlo en un cliente HTTP (Retrofit) apuntado al **gateway**, no al API directo. | **hecha y verificada en dispositivo** (`L11`): Retrofit 3.0.0, pantalla de login, token real emitido desde el emulador. El endpoint de token **no** pasa por el gateway —da 401—, así que el token sale de Keycloak (`8181`) y las llamadas de API van al gateway (`9000`) |
 | T4 | S4a | Verificar en el token emitido la audiencia `life-control-api` y los cinco claims `company_*`, y que el API acepte una llamada con él. | **audiencia y API aceptadas, medidas en tokens reales** (`L11`): `aud` incluye `life-control-api` y `GET /api/profile` da **200** con token contra **401** sin él. **Los cinco claims, verificados por el camino del repo** (`L12`): `verify-provisioning-flow.sh` confirma que los atributos de los que salen coinciden con la derivación en los cinco niveles. Lo que **no** se capturó es un token con los cinco, porque el flujo borra su usuario y el que crea exige dos acciones antes de un password grant |
-| T5 | S4b | Pantalla de escaneo (CameraX + ML Kit) y búsqueda de variante sobre el endpoint existente; medir si la ambigüedad del `LIKE` obliga a un endpoint exacto. | pendiente |
+| T5 | S4b | Pantalla de escaneo (CameraX + ML Kit) y búsqueda de variante sobre el endpoint existente; medir si la ambigüedad del `LIKE` obliga a un endpoint exacto. | **abierta como fase propia** (`L13`): `odd/tasks/android-pos-scanner.md`, que cita esta línea como su `S1` |
 | T6 | S4c | Carrito: `POST /api/sales-orders`, `POST /{id}/items`, `PATCH /{id}/charge` con la lista de pagos que suma el total exacto. | pendiente |
 | T7 | S6 | Ticket compuesto en la app desde `SalesOrderResponse`, sin re-sumar. | pendiente |
 | T8 | S5 | Abrir y cerrar turno, sin conteo de caja. | pendiente |
-| T9 | S2 | Registrar acá los hallazgos del servidor que el spike destape, con `path:line`. | this record |
+| T9 | S2 | Registrar acá los hallazgos del servidor que el spike destape, con `path:line`. | los dos primeros están medidos y anotados en `odd/tasks/android-pos-scanner.md` `L5`: no hay búsqueda por igualdad (`ProductVariantRepository.java:325-330` matchea `LIKE %q%` además del código) y la única señal de truncamiento es `totalElements` (`ProductVariantSearchController.java:32-39`) |
 
 ## Log
 
@@ -192,3 +192,23 @@ parciales, mientras la derivación está bien. Un token con los cinco no se capt
 borra el usuario que provisiona, y el que crea no admite password grant hasta resolver sus dos
 acciones — así que `T4` queda verificado por la vía del repo en los cinco niveles, y por token real en
 la audiencia y en la aceptación del API.
+
+**L13** — `T5` se abrió como **fase propia** el 2026-12-09, a pedido del humano («ok, dale a android
+pos scanner»): vive en `odd/tasks/android-pos-scanner.md`, cuya `S1` cita la línea de `T5` de este
+registro verbatim y hereda `S2` (servidor intacto) y la decisión de sesión en memoria de `T3`.
+Este registro queda entonces en `T1`–`T4` hechas y `T6`–`T9` pendientes, que es lo que `S1` de este
+mismo registro dice: las funcionalidades se agregan en fases posteriores.
+
+**El header de arriba estaba equivocado y se corrigió acá**, con la medición al lado en vez de
+borrada: decía `blocked` porque «no hay dispositivo ni emulador», y `L11` midió lo contrario —el
+emulador `medium_phone` booteando en 57 s con el APK instalado—, así que la frase que impedía cerrar
+`T3`–`T9` era falsa desde su propia corrida. Ahora dice `implemented`, que es lo único que el header
+tiene que contestar: qué está hecho y qué le queda a este registro, no si el trabajo de otra fase
+está en `main`.
+
+**L14** — pedido del humano el 2026-12-09, verbatim: «en que nos quedamos de android?» y después
+«si» sobre la propuesta de retomar `T5` y corregir el header. La propuesta era una lectura de este
+registro y no del árbol: `T5` ya estaba implementada y commiteada en
+`~/workspace/LifeControl-worktrees/feat-android-pos-scanner`, así que lo que quedaba no era escribir
+la pantalla sino **cerrar su registro** —la referencia a `L13` sin entrada, y el header del spike— y
+verificar el corte antes de que viaje.

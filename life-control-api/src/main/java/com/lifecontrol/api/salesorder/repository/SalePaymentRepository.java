@@ -45,4 +45,35 @@ public interface SalePaymentRepository extends JpaRepository<SalePayment, UUID> 
               )
             """, nativeQuery = true)
     BigDecimal netPaid(@Param("companyId") UUID companyId, @Param("salesOrderId") UUID salesOrderId);
+
+    /**
+     * The distinct methods this sale was <b>paid</b> with, ignoring voided payments.
+     *
+     * <p><b>Why {@code direction = 'CHARGE'} and not every row.</b> This answers "how was this sale paid", and a
+     * refund returns money instead of paying it: a sale charged in cash and refunded by transfer was not paid by
+     * transfer, and counting both would report a one-method sale as mixed tender.</p>
+     *
+     * <p><b>Why the void check is the one {@link #netPaid} already uses.</b> {@code V83} appends a void as a row in
+     * {@code sale_payment_void} instead of changing the payment's state, so without this predicate a payment that
+     * was reversed still counts and a sale with a voided cash payment plus a card payment would name two methods
+     * while only one of them paid. The subquery is the same one, on the same two columns, so the two readers of a
+     * sale's payments cannot drift on what "voided" means.</p>
+     *
+     * <p><b>Why {@code DISTINCT} in SQL and not in Java.</b> Paying in two notes of the same method is two rows and
+     * one method, and the caller wants the set, not the rows. {@code FiscalPaymentForm} deduplicates anyway, so the
+     * rule holds for a caller that passes rows — this is what keeps the common path from reading them.</p>
+     */
+    @Query(value = """
+            SELECT DISTINCT p.method_id
+            FROM sale_payment p
+            WHERE p.company_id = :companyId
+              AND p.sales_order_id = :salesOrderId
+              AND p.direction = 'CHARGE'
+              AND NOT EXISTS (
+                  SELECT 1 FROM sale_payment_void v
+                  WHERE v.payment_id = p.id AND v.company_id = p.company_id
+              )
+            """, nativeQuery = true)
+    List<UUID> findDistinctChargedMethodIds(
+            @Param("companyId") UUID companyId, @Param("salesOrderId") UUID salesOrderId);
 }

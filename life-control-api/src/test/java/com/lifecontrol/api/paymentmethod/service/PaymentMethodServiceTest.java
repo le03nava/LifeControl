@@ -47,7 +47,7 @@ class PaymentMethodServiceTest {
                 .enabled(true)
                 .build();
 
-        testPaymentMethodRequest = new PaymentMethodRequest("Efectivo", "EFECTIVO", true, false);
+        testPaymentMethodRequest = new PaymentMethodRequest("Efectivo", "EFECTIVO", true, false, null);
     }
 
     @Nested
@@ -153,7 +153,7 @@ class PaymentMethodServiceTest {
         @Test
         @DisplayName("should update payment method successfully")
         void updatePaymentMethod_Success() {
-            var updateRequest = new PaymentMethodRequest("Transferencia", "TRANSFERENCIA", true, false);
+            var updateRequest = new PaymentMethodRequest("Transferencia", "TRANSFERENCIA", true, false, null);
             when(paymentMethodRepository.findById(testPaymentMethodId)).thenReturn(Optional.of(testPaymentMethod));
             when(paymentMethodRepository.findByPaymentMethodNameIgnoreCase("Transferencia"))
                     .thenReturn(Optional.empty());
@@ -193,9 +193,68 @@ class PaymentMethodServiceTest {
 
             assertThatThrownBy(() -> paymentMethodService.updatePaymentMethod(
                             testPaymentMethodId,
-                            new PaymentMethodRequest("Transferencia", "TRANSFERENCIA", true, false)))
+                            new PaymentMethodRequest("Transferencia", "TRANSFERENCIA", true, false, null)))
                     .isInstanceOf(DuplicatePaymentMethodException.class)
                     .hasMessageContaining("Payment method with name 'Transferencia' already exists");
+        }
+    }
+
+    @Nested
+    @DisplayName("satPaymentFormCode (S1, D4)")
+    class SatPaymentFormCodeTests {
+
+        @Test
+        @DisplayName("a create carries the code onto the entity, so a method the ABM creates can be stamped")
+        void createCarriesTheCode() {
+            when(paymentMethodRepository.existsByPaymentMethodNameIgnoreCase("Efectivo"))
+                    .thenReturn(false);
+            when(paymentMethodRepository.save(any(PaymentMethod.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            var result = paymentMethodService.createPaymentMethod(
+                    new PaymentMethodRequest("Efectivo", "EFECTIVO", true, true, "01"));
+
+            assertThat(result.satPaymentFormCode())
+                    .as("the code is what the fiscal document copies (S2): a create that dropped it would make "
+                            + "every sale paid with the new method refused at stamp time for no visible reason")
+                    .isEqualTo("01");
+        }
+
+        @Test
+        @DisplayName("a read answers the stored code, so the catalog and the refusal name the same value")
+        void readAnswersTheStoredCode() {
+            testPaymentMethod.setSatPaymentFormCode("28");
+            when(paymentMethodRepository.findById(testPaymentMethodId)).thenReturn(Optional.of(testPaymentMethod));
+
+            assertThat(paymentMethodService
+                            .getPaymentMethodById(testPaymentMethodId)
+                            .satPaymentFormCode())
+                    .as("a read that dropped it would leave the operator no way to see which methods can be "
+                            + "stamped")
+                    .isEqualTo("28");
+        }
+
+        @Test
+        @DisplayName("an edit states the code, and a null one clears it, because an edit is a whole-method "
+                + "replacement and there is no PATCH-merge")
+        void anEditStatesTheCodeAndANullOneClearsIt() {
+            testPaymentMethod.setSatPaymentFormCode("01");
+            when(paymentMethodRepository.findById(testPaymentMethodId)).thenReturn(Optional.of(testPaymentMethod));
+            when(paymentMethodRepository.findByPaymentMethodNameIgnoreCase("Efectivo"))
+                    .thenReturn(Optional.empty());
+            when(paymentMethodRepository.save(any(PaymentMethod.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            var stated = paymentMethodService.updatePaymentMethod(
+                    testPaymentMethodId, new PaymentMethodRequest("Efectivo", "EFECTIVO", true, true, "28"));
+            assertThat(stated.satPaymentFormCode())
+                    .as("a corrected code is what the next stamp of a sale paid with this method states")
+                    .isEqualTo("28");
+
+            var cleared = paymentMethodService.updatePaymentMethod(
+                    testPaymentMethodId, new PaymentMethodRequest("Efectivo", "EFECTIVO", true, true, null));
+            assertThat(cleared.satPaymentFormCode())
+                    .as("omitting the component clears the code instead of keeping a stale one; D4 names the "
+                            + "consequence, which is that sale refused by name until the code is set again")
+                    .isNull();
         }
     }
 

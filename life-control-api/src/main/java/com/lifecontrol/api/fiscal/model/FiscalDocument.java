@@ -210,8 +210,16 @@ public class FiscalDocument {
     @Column(name = "metodo_pago", length = 3, nullable = false, insertable = false, updatable = false)
     private String metodoPago;
 
-    /** Conditional in the authority's schema, which is why the column admits no value at all. */
-    @Column(name = "forma_pago", length = 2, insertable = false, updatable = false)
+    /**
+     * The payment form the document states ({@code c_FormaPago}), read from the method the sale was paid with.
+     *
+     * <p>Nullable, because {@code V109} gives the column no default and a catalog row may declare no code — and it is
+     * <b>written by this tree</b>, which is the half {@code V109} left open: the column was inert until
+     * {@code odd/tasks/cfdi-payment-form.md}, so an {@code Ingreso} document could never state the attribute an
+     * {@code Ingreso} requires. {@code updatable = false} keeps the snapshot's own rule: what was stamped is what the
+     * row says, and {@code V108} refuses the document's deletion.</p>
+     */
+    @Column(name = "forma_pago", length = 2, updatable = false)
     private String formaPago;
 
     /** The export declaration, required on every document and defaulted by the schema until S12's slice. */
@@ -538,6 +546,15 @@ public class FiscalDocument {
 
     public String getFormaPago() {
         return formaPago;
+    }
+
+    /**
+     * States the payment form the document was written with, and never corrects it afterwards ({@code updatable =
+     * false}): this is the one field of the three the schema defaults that Java sets, because {@code V109} gives it no
+     * default and an {@code Ingreso} cannot be stamped without it.
+     */
+    public void setFormaPago(String formaPago) {
+        this.formaPago = formaPago;
     }
 
     public String getExportacion() {

@@ -3,6 +3,7 @@ package com.lifecontrol.api.fiscal;
 import com.lifecontrol.api.accounting.catalog.StarterAccountingCatalogApplier;
 import com.lifecontrol.api.support.SaleFixtures;
 import com.lifecontrol.api.support.TenantFixtures;
+import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
@@ -64,6 +65,16 @@ final class FiscalDocumentSeed {
 
     static final String UNIT_KEY = "H87";
 
+    /**
+     * The {@code c_FormaPago} code the method this seed pays its sales with declares ({@code S1} of
+     * {@code odd/tasks/cfdi-payment-form.md}), and the value every document derived from it states.
+     *
+     * <p>Stated as the code the catalog row carries and not as a literal the writer is expected to produce: the
+     * document copies the column ({@code S2}), so a fixture that asserted a constant the row did not hold would
+     * be proving a mapping between a name and a code that the tree deliberately does not have.</p>
+     */
+    static final String PAYMENT_FORM_CODE = "01";
+
     private final JdbcTemplate jdbc;
     private final StarterAccountingCatalogApplier accountingCatalog;
     private final SaleFixtures fixtures;
@@ -80,6 +91,14 @@ final class FiscalDocumentSeed {
     private UUID sale;
     private UUID firstLine;
     private UUID secondLine;
+    private UUID paymentMethod;
+
+    /**
+     * The company's id in a handful of characters, so the platform catalog row this seed creates cannot collide
+     * with another seed's by name: {@code payment_methods.payment_method_name} is {@code UNIQUE} across tenants,
+     * because the catalog has no tenant at all.
+     */
+    private String companySuffix;
 
     FiscalDocumentSeed(JdbcTemplate jdbc, StarterAccountingCatalogApplier accountingCatalog) {
         this.jdbc = jdbc;
@@ -233,6 +252,7 @@ final class FiscalDocumentSeed {
     private UUID newCompany() {
         var id = UUID.randomUUID();
         var suffix = id.toString().replace("-", "").substring(0, 8).toUpperCase();
+        companySuffix = suffix;
         TenantFixtures.stateTenantWithinTheOpenTransaction(id, jdbc);
         jdbc.update(
                 "INSERT INTO companies (id, company_key, company_name, razon_social, rfc, currency, regimen_fiscal,"
@@ -359,7 +379,59 @@ final class FiscalDocumentSeed {
                 company,
                 id,
                 ACTOR);
+        // A completed sale is one money was taken for, and its document states the form that money arrived by
+        // (S2): a fixture that completed a sale with no payment row would be asserting against a sale the charge
+        // endpoint cannot produce, and since this unit the writer refuses it by name (S3).
+        payInFull(id);
         return id;
+    }
+
+    /**
+     * The catalog row every sale of this seed was paid with, created once per seed.
+     *
+     * <p><b>Why the seed creates a method instead of using one {@code V3} seeded.</b> The four seeded rows are a
+     * deployment's data, keyed by name and renamable by an operator; a fixture that depended on them would be
+     * answering "the code is 01" from a row this test did not write. The one thing taken from {@code V117} here is
+     * the shape the backfill leaves behind — a catalog row whose {@code sat_payment_form_code} is two digits — and
+     * the code itself is the fixture's own value, which is what makes the document's {@code FormaPago} an assertion
+     * about a copy rather than about a constant.</p>
+     *
+     * <p>{@code payment_methods} is a global catalog with no policy ({@code V1:302-309}), so this row states no
+     * tenant; its name carries the company's suffix only because {@code payment_method_name} is {@code UNIQUE}
+     * across tenants.</p>
+     */
+    private UUID paymentMethod() {
+        if (paymentMethod == null) {
+            paymentMethod = UUID.randomUUID();
+            jdbc.update(
+                    "INSERT INTO payment_methods (id, payment_method_name, payment_method_short_name, enabled,"
+                            + " sat_payment_form_code) VALUES (?, ?, ?, true, ?)",
+                    paymentMethod,
+                    "Fiscal Stamp Cash " + companySuffix,
+                    "FISCAL",
+                    PAYMENT_FORM_CODE);
+        }
+        return paymentMethod;
+    }
+
+    /**
+     * One non-voided {@code CHARGE} of the sale's whole total through {@link #paymentMethod()}.
+     *
+     * <p>The sale's total and not a number of the fixture's: {@code sale_payment.amount} carries {@code CHECK
+     * (amount > 0)} and nothing else, but a payment that did not cover the sale would be a row the charge endpoint
+     * refuses ({@code netPaid} is compared with the total before a sale completes). The tender pair is left null,
+     * which {@code ck_payment_tender} admits for a {@code CHARGE}: no cash was counted, so no change was given.</p>
+     */
+    private void payInFull(UUID saleId) {
+        jdbc.update(
+                "INSERT INTO sale_payment (id, company_id, sales_order_id, method_id, direction, amount, paid_at,"
+                        + " actor) VALUES (?, ?, ?, ?, 'CHARGE', ?, now(), ?)",
+                UUID.randomUUID(),
+                company,
+                saleId,
+                paymentMethod(),
+                new BigDecimal(SaleFixtures.SALE_TOTAL),
+                ACTOR);
     }
 
     private void authenticate() {

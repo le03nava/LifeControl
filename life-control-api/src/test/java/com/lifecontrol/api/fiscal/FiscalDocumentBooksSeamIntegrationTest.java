@@ -83,6 +83,9 @@ class FiscalDocumentBooksSeamIntegrationTest extends AbstractPostgresIntegration
         assertThat(before)
                 .as("the projection posted the sale's revenue before any document existed")
                 .isNotEmpty();
+        // The whole book, as one number, before the stamp: since the seed pays for its sale (S2) the book carries the
+        // collection V100 posts from the payment anchor as well, and this case is about what the stamp adds — nothing.
+        var entriesBefore = entryCount(seed.company());
 
         var stamp = stamper.stamp(seed.sale(), ATTEMPT);
         settle();
@@ -94,7 +97,7 @@ class FiscalDocumentBooksSeamIntegrationTest extends AbstractPostgresIntegration
                 .isEqualTo(before);
         assertThat(entryCount(seed.company()))
                 .as("and no other entry of the company appeared either, whatever its posting")
-                .isEqualTo(before.stream().map(Posted::entryId).distinct().count());
+                .isEqualTo(entriesBefore);
     }
 
     @Test
@@ -115,9 +118,17 @@ class FiscalDocumentBooksSeamIntegrationTest extends AbstractPostgresIntegration
         assertThat(documentCount(neverInvoiced.company()))
                 .as("the sale was never invoiced, which is the premise of the case")
                 .isZero();
+        assertThat(jdbc.queryForObject(
+                        "SELECT count(*) FROM account_entry WHERE company_id = ? AND posting = 'COLLECTION'",
+                        Long.class,
+                        neverInvoiced.company()))
+                .as("the second entry is the projection's too: a seed that pays for its sale (S2) has a payment "
+                        + "anchor, and V100 posts the collection from it")
+                .isEqualTo(1L);
         assertThat(entryCount(neverInvoiced.company()))
-                .as("the book of a sale nobody invoiced is the projection's and nothing else")
-                .isEqualTo(1);
+                .as("the book of a sale nobody invoiced is the projection's and nothing else: the completion's "
+                        + "revenue and the payment's collection")
+                .isEqualTo(2L);
         assertThat(entriesCitingADocument(neverInvoiced.company()))
                 .as("S14: no entry names a fiscal document as its source, so the books cannot have been moved "
                         + "by one")

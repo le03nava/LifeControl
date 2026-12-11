@@ -21,6 +21,7 @@ import com.lifecontrol.api.currency.exception.CurrencyNotFoundException;
 import com.lifecontrol.api.currency.exception.DisabledCurrencyException;
 import com.lifecontrol.api.currency.model.Currency;
 import com.lifecontrol.api.currency.repository.CurrencyRepository;
+import com.lifecontrol.api.fiscal.model.PersonaFiscal;
 import com.lifecontrol.api.fiscal.model.RegimenFiscal;
 import java.util.ArrayList;
 import java.util.List;
@@ -213,6 +214,12 @@ public class CompanyService {
             throw new DuplicateCompanyException("Company with RFC '" + request.rfc() + "' already exists");
         }
 
+        // The two fiscal facts are resolved before the row is built, and so is the pair they form: an unknown code and
+        // a regime that does not apply to the person type the rfc declares are both 400s that name the field, and
+        // neither may reach the row (S3).
+        var regimenFiscal = resolveRegimenFiscal(request.regimenFiscal());
+        requireRegimeAppliesTo(request.rfc(), regimenFiscal);
+
         // Build entity
         Company company = Company.builder()
                 .id(id)
@@ -226,7 +233,7 @@ public class CompanyService {
                 .emailDomain(normalizeEmailDomain(request.emailDomain()))
                 .enabled(request.enabled() != null ? request.enabled() : true)
                 .currency(resolveCurrency(request.currency()).getCode())
-                .regimenFiscal(resolveRegimenFiscal(request.regimenFiscal()))
+                .regimenFiscal(regimenFiscal)
                 .fiscalZipCode(request.fiscalZipCode())
                 .address(buildAddress(request.address()))
                 .build();
@@ -256,6 +263,13 @@ public class CompanyService {
             throw new DuplicateCompanyException("Company with RFC '" + request.rfc() + "' already exists");
         }
 
+        // The regime this write will leave behind: a stated one replaces the stored one and an omitted one keeps it,
+        // exactly as the field-by-field copy below does. Resolving it once, before any field is touched, is what lets
+        // the pair rule judge the row that will exist and not the field that arrived (S3). The rfc is a full
+        // replacement here — `companies.rfc` is required — so the effective pair is the request's rfc plus this.
+        var statedRegimen = resolveRegimenFiscal(request.regimenFiscal());
+        requireRegimeAppliesTo(request.rfc(), statedRegimen != null ? statedRegimen : company.getRegimenFiscal());
+
         // Update fields (companyKey is immutable)
         company.setCompanyName(request.companyName());
         company.setTipoPersonaId(request.tipoPersonaId());
@@ -279,7 +293,7 @@ public class CompanyService {
         // number must not silently leave the company unable to issue. A stated value replaces the stored one
         // — but only the field the request states, so the regime and the place of issue are two decisions.
         if (request.regimenFiscal() != null) {
-            company.setRegimenFiscal(resolveRegimenFiscal(request.regimenFiscal()));
+            company.setRegimenFiscal(statedRegimen);
         }
         if (request.fiscalZipCode() != null) {
             company.setFiscalZipCode(request.fiscalZipCode());
@@ -395,8 +409,42 @@ public class CompanyService {
             return null;
         }
         return RegimenFiscal.fromCode(code)
-                .orElseThrow(() -> new InvalidRegimenFiscalException(code))
+                .orElseThrow(() -> InvalidRegimenFiscalException.unknownCode(code))
                 .code();
+    }
+
+    /**
+     * Refuses a regime that does not apply to the person type the company's rfc declares (S3).
+     *
+     * <p><b>Why the service and not the request record.</b> The rule reads two facts that do not arrive together: the
+     * rfc's length states the person type ({@link PersonaFiscal#ofRfc(String)}) and the catalogue states what the code
+     * applies to. On an update the request may state only the regime, and bean validation cannot see the stored half
+     * at all.</p>
+     *
+     * <p><b>Why it stays silent when the regime is absent.</b> A regime is required to <b>issue</b> and not to sell
+     * (S1 of {@code odd/tasks/cfdi-fiscal-document.md}, {@code D3} of this record), so a company that has not declared
+     * one is a state this tree already accepts and this unit does not narrow. A length that states no person type
+     * derives nothing ({@code D2}), which is why an rfc of an undefined length is silent here instead of acquiring a
+     * refusal: the shape is {@code @ValidRFC}'s question, not this rule's.</p>
+     *
+     * <p><b>Why the caller passes the pair that will remain.</b> The repository's rule is to validate the state that
+     * stays, not the field that arrived: a create states both facts, and an update may replace the rfc while leaving
+     * the stored regime in place. Passing the effective pair is what makes such an update refuse the pair it would
+     * leave behind.</p>
+     *
+     * @param rfc the rfc the row will hold after this write, or {@code null}
+     * @param regimenFiscal the resolved regime the row will hold after this write, or {@code null}
+     */
+    private static void requireRegimeAppliesTo(String rfc, String regimenFiscal) {
+        var personType = PersonaFiscal.ofRfc(rfc);
+        var regime = RegimenFiscal.fromCode(regimenFiscal);
+        if (personType.isEmpty() || regime.isEmpty()) {
+            return;
+        }
+        if (regime.get().aplicaA(personType.get())) {
+            return;
+        }
+        throw InvalidRegimenFiscalException.forPersonType(regime.get().code(), personType.get());
     }
 
     /**

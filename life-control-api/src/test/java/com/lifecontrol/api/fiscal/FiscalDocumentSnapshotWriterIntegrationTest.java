@@ -8,6 +8,7 @@ import com.lifecontrol.api.fiscal.dto.FiscalDocumentDraft;
 import com.lifecontrol.api.fiscal.dto.FiscalReceiverRequest;
 import com.lifecontrol.api.fiscal.exception.FiscalIssuerProfileIncompleteException;
 import com.lifecontrol.api.fiscal.exception.FiscalLineKeyMissingException;
+import com.lifecontrol.api.fiscal.exception.FiscalPaymentFormNotStateableException;
 import com.lifecontrol.api.fiscal.exception.FiscalReceiverContradictionException;
 import com.lifecontrol.api.fiscal.exception.FiscalReceiverDivergenceException;
 import com.lifecontrol.api.fiscal.exception.FiscalReceiverProfileIncompleteException;
@@ -103,13 +104,31 @@ class FiscalDocumentSnapshotWriterIntegrationTest extends AbstractPostgresIntegr
 
     private static final String UNIT_KEY = "H87";
 
-    /** A receiver the tree has never stored, so "a row was created" is observable instead of assumed. */
-    private static final String INLINE_RFC = "INL020202AB3";
+    /**
+     * The {@code c_FormaPago} code the suite's catalog row declares ({@code S1} of
+     * {@code odd/tasks/cfdi-payment-form.md}), and therefore the value a document of the seeded sale states.
+     *
+     * <p>A code of the fixture's and not a recollection of the authority's catalog: the writer copies the column
+     * ({@code S2}), so what these cases assert is the copy, and a code this suite chose is what makes the assertion
+     * unable to pass by guessing.</p>
+     */
+    private static final String PAYMENT_FORM_CODE = "01";
+
+    /** The code the second method of the mixed-tender cases declares, which is what makes them two methods. */
+    private static final String SECOND_PAYMENT_FORM_CODE = "04";
+
+    /**
+     * A receiver the tree has never stored, so "a row was created" is observable instead of assumed.
+     *
+     * <p>Thirteen characters on purpose: it is a persona física, and {@link #RECEIVER_REGIME} applies only to that
+     * type, so the inline profile is one the pair rule accepts.</p>
+     */
+    private static final String INLINE_RFC = "INLE020202AB3";
 
     private static final String INLINE_NAME = "V110 Inline Receiver SA de CV";
 
     /** A second stored customer of the same company, so "the sale's own customer wins" is observable. */
-    private static final String OTHER_RFC = "OTR030303CD4";
+    private static final String OTHER_RFC = "OTRE030303CD4";
 
     private static final String OTHER_NAME = "V110 Other Receiver SA de CV";
 
@@ -159,6 +178,13 @@ class FiscalDocumentSnapshotWriterIntegrationTest extends AbstractPostgresIntegr
     /** A third line, disabled, so "one line per <b>enabled</b> sale item" is observable. */
     private UUID disabledLine;
 
+    /**
+     * The payment method every completed sale here was paid with: a catalog row carrying a real
+     * {@code c_FormaPago} code, because since {@code odd/tasks/cfdi-payment-form.md} a document states it and a
+     * sale with no payment is refused by name ({@code S3}).
+     */
+    private UUID paymentMethod;
+
     @BeforeEach
     void seedACompletedSaleWithAFiscalProfile() {
         fixtures = new SaleFixtures(
@@ -172,6 +198,7 @@ class FiscalDocumentSnapshotWriterIntegrationTest extends AbstractPostgresIntegr
         company = newCompany("PRIMARY");
         seedTree();
         customer = newCustomer();
+        paymentMethod = newPaymentMethod("V117 Cash " + companySuffix(), PAYMENT_FORM_CODE);
         sale = newSale(customer, true);
         authenticate();
     }
@@ -233,11 +260,15 @@ class FiscalDocumentSnapshotWriterIntegrationTest extends AbstractPostgresIntegr
                 .as("the customer's declared default, which a later stamp may override for one document")
                 .isEqualTo(RECEIVER_USE);
 
-        // The document's own vocabulary: the schema's defaults for the three facts this slice does not state,
-        // and the frozen type. `metodo_pago` is PUE because T9 is what refuses the deferred one.
+        // The document's own vocabulary: the schema's defaults for the two facts this slice does not state, the
+        // form the sale was paid with, and the frozen type. `metodo_pago` is PUE because T9 is what refuses the
+        // deferred one, and `forma_pago` is the catalog row's code and no longer a column the schema alone owns
+        // (`V117`, S2).
         assertThat(document.get("tipo_comprobante")).isEqualTo("I");
         assertThat(document.get("metodo_pago")).isEqualTo("PUE");
-        assertThat(document.get("forma_pago")).isNull();
+        assertThat(document.get("forma_pago"))
+                .as("the c_FormaPago code of the method the sale was paid with, copied and frozen (S2)")
+                .isEqualTo(PAYMENT_FORM_CODE);
         assertThat(document.get("exportacion")).isEqualTo("01");
 
         // The money is the sale's four parts, and the total is the document's own arithmetic: the authority's
@@ -823,6 +854,62 @@ class FiscalDocumentSnapshotWriterIntegrationTest extends AbstractPostgresIntegr
     }
 
     // ──────────────────────────────────────
+    // S2/S3/S4 — the payment form the document states, and the two sales it cannot state one for
+    // ──────────────────────────────────────
+
+    @Test
+    @DisplayName("S3/D4: a sale paid with one method whose catalog row declares no c_FormaPago code is refused by "
+            + "name before the first write, naming the row the operator has to edit")
+    void aSalePaidWithAMethodThatDeclaresNoCodeIsRefusedByName() {
+        jdbc.update("UPDATE payment_methods SET sat_payment_form_code = NULL WHERE id = ?", paymentMethod);
+        forgetCatalogReads();
+
+        assertThatThrownBy(() -> writer.createDraft(sale, ATTEMPT))
+                .isInstanceOf(FiscalPaymentFormNotStateableException.class)
+                .hasMessageContaining(sale.toString())
+                .hasMessageContaining(paymentMethod.toString())
+                .hasMessageContaining("sat_payment_form_code");
+
+        assertThat(documentsOf(sale))
+                .as("an Ingreso cannot be stamped without a FormaPago, so a document that could not state one is "
+                        + "never written — there would be nothing left to fix by editing the catalog afterwards")
+                .isZero();
+        assertThat(totalLines()).as("and its lines were never written either").isZero();
+    }
+
+    @Test
+    @DisplayName("S4/D1: two distinct non-voided methods are mixed tender and are refused by name, because an "
+            + "Ingreso states exactly one FormaPago")
+    void aSalePaidWithTwoDistinctMethodsIsRefusedByName() {
+        var second = newPaymentMethod("V117 Second " + companySuffix(), SECOND_PAYMENT_FORM_CODE);
+        var mixed = newSale(customer, true, 2L);
+        pay(mixed, second);
+
+        assertThatThrownBy(() -> writer.createDraft(mixed, ATTEMPT))
+                .isInstanceOf(FiscalPaymentFormNotStateableException.class)
+                .hasMessageContaining(mixed.toString())
+                .hasMessageContaining("2 distinct payment methods");
+
+        assertThat(documentsOf(mixed))
+                .as("mixed tender has no rule in this tree yet, and picking one of the two would state a form "
+                        + "nobody decided")
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("D1: two charges of the same method are one method, so the document states that method's code")
+    void twoChargesOfTheSameMethodAreNotMixedTender() {
+        var twoNotes = newSale(customer, true, 3L);
+        pay(twoNotes, paymentMethod);
+
+        var draft = writer.createDraft(twoNotes, ATTEMPT);
+
+        assertThat(row(draft.id()).get("forma_pago"))
+                .as("paying in two notes is not mixed tender: the reader asks for DISTINCT methods, not for rows")
+                .isEqualTo(PAYMENT_FORM_CODE);
+    }
+
+    // ──────────────────────────────────────
     // the fixtures
     // ──────────────────────────────────────
 
@@ -968,6 +1055,11 @@ class FiscalDocumentSnapshotWriterIntegrationTest extends AbstractPostgresIntegr
                     company,
                     id,
                     ACTOR);
+            // A completed sale is one money was taken for, and its document states the form that money arrived by
+            // (S2). Since S3 a completed sale with no non-voided payment is refused by name, so a fixture that
+            // completed one without paying for it would be asserting against a sale the charge endpoint cannot
+            // produce.
+            pay(id, paymentMethod);
         }
         return id;
     }
@@ -1027,6 +1119,58 @@ class FiscalDocumentSnapshotWriterIntegrationTest extends AbstractPostgresIntegr
     /** The issuer's RFC, read from the row instead of restated, so the assertion is about the copy. */
     private String issuerRfc() {
         return jdbc.queryForObject("SELECT rfc FROM companies WHERE id = ?", String.class, company);
+    }
+
+    /** The company's id in eight characters, so the catalog rows this fixture creates cannot collide by name. */
+    private String companySuffix() {
+        return company.toString().replace("-", "").substring(0, 8).toUpperCase(Locale.ROOT);
+    }
+
+    /**
+     * One platform-catalog payment method declaring {@code code}, or none when it is {@code null}.
+     *
+     * <p>{@code payment_methods} is a global catalog with no policy ({@code V1:302-309}), so the row states no
+     * tenant; the name carries the company's suffix only because its key is {@code UNIQUE} across tenants.</p>
+     */
+    private UUID newPaymentMethod(String name, String code) {
+        var id = UUID.randomUUID();
+        jdbc.update(
+                "INSERT INTO payment_methods (id, payment_method_name, payment_method_short_name, enabled,"
+                        + " sat_payment_form_code) VALUES (?, ?, ?, true, ?)",
+                id,
+                name,
+                "V117",
+                code);
+        return id;
+    }
+
+    /**
+     * One non-voided {@code CHARGE} of the sale's whole total through {@code method}.
+     *
+     * <p>The tender pair is left null, which {@code ck_payment_tender} admits for a {@code CHARGE}: no cash was
+     * counted, so no change was given. {@code company_id} is the sale's, because
+     * {@code fk_payment_order_same_company} pins the pair together instead of hiding a mis-stated tenant behind the
+     * policy.</p>
+     */
+    private void pay(UUID saleId, UUID method) {
+        jdbc.update(
+                "INSERT INTO sale_payment (id, company_id, sales_order_id, method_id, direction, amount, paid_at,"
+                        + " actor) VALUES (?, ?, ?, ?, 'CHARGE', ?, now(), ?)",
+                UUID.randomUUID(),
+                company,
+                saleId,
+                method,
+                new BigDecimal(SaleFixtures.SALE_TOTAL),
+                ACTOR);
+    }
+
+    /** How many documents the company holds for that sale: what "refused before the first write" turns on. */
+    private long documentsOf(UUID saleId) {
+        return jdbc.queryForObject(
+                "SELECT count(*) FROM fiscal_document WHERE company_id = ? AND source_id = ?",
+                Long.class,
+                company,
+                saleId);
     }
 
     /** Drops what the seed loaded through JPA, so a case's raw {@code UPDATE} is what the writer reads. */

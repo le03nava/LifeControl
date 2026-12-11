@@ -75,6 +75,10 @@ public class PaymentMethodService {
         // An edit states the whole method, because there is no PATCH-merge here: leaving this line out would
         // silently turn a cash method into a non-cash one on the next rename (D-b).
         paymentMethod.setIsCash(request.isCash());
+        // Same contract, and the same reason stated in the opposite direction: this one is a fiscal value, so
+        // omitting it either keeps a stale code or clears the one that makes the method invoiceable. The
+        // request states it, `null` included, and D4 of `odd/tasks/cfdi-payment-form.md` names the consequence.
+        paymentMethod.setSatPaymentFormCode(request.satPaymentFormCode());
 
         var updated = repository.save(paymentMethod);
         logger.info("Payment method updated successfully with id: {}", updated.getId());
@@ -112,6 +116,7 @@ public class PaymentMethodService {
                 .paymentMethodShortName(request.paymentMethodShortName())
                 .enabled(request.enabled())
                 .isCash(request.isCash())
+                .satPaymentFormCode(request.satPaymentFormCode())
                 .build();
     }
 
@@ -123,6 +128,7 @@ public class PaymentMethodService {
                 paymentMethod.getEnabled(),
                 paymentMethod.getIsCash(),
                 paymentMethod.getCreatedAt(),
-                paymentMethod.getUpdatedAt());
+                paymentMethod.getUpdatedAt(),
+                paymentMethod.getSatPaymentFormCode());
     }
 }

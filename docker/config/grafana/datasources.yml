@@ -16,10 +16,17 @@
 # mounted from the repository: a host whose $VOLUMES_ROOT already holds an older copy without uids
 # keeps the random ones, and the rule then fails every evaluation with
 # `failed to build query 'A': data source not found` (loudly, per evaluation, with the rule's health
-# reported as `error`). Refresh it with `rm <volumes>/grafana/config/datasources.yml` plus a re-run of
-# `setup-env.sh`, or copy this file over the host copy. The alternative -- mounting this file from
-# the repository too -- was not taken in T10 because it changes how every dashboard resolves its
-# datasource at the same time as it adds the first rule.
+# reported as `error`). **Replacing that copy with this file is NOT the remedy, and it is worse than
+# the drift**: a datasource's `uid` cannot be changed in place, so the old row keeps its random one and
+# Grafana refuses to start (measured on the pinned image: `invalid service state: Failed ... starting
+# module provisioning: Datasource provisioning error: data source not found`, then a crash loop).
+# The rows have to be recreated once, and that is a two-step migration:
+#   1. add a `deleteDatasources` block naming Prometheus, Loki and Tempo (orgId 1) to the host copy,
+#      restart Grafana so provisioning deletes those rows and inserts them again with the uids below;
+#   2. put this file back without the block and restart -- the uids now live in Grafana's own database,
+#      every later start matches them by name and uid, and the rule resolves `lc-prometheus`.
+# The alternative -- mounting this file from the repository too -- was not taken in T10 because it
+# changes how every dashboard resolves its datasource at the same time as it adds the first rule.
 # ============================================
 apiVersion: 1
 
