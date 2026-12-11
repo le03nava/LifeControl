@@ -274,7 +274,7 @@ class FiscalDocumentIssueHttpIntegrationTest extends AbstractPostgresIntegration
     @DisplayName("S4: a sale that names one customer and is issued stating another is a 400 naming both, and no "
             + "document is written")
     void aRequestThatContradictsTheSalesOwnCustomerIs400() throws Exception {
-        var other = seed.anotherCustomer("OTR030303CD4", "Fiscal Issue Other Receiver SA de CV");
+        var other = seed.anotherCustomer("OTRE030303CD4", "Fiscal Issue Other Receiver SA de CV");
 
         mockMvc.perform(post(ISSUE_URL)
                         .with(token(seed.company()))
@@ -415,8 +415,13 @@ class FiscalDocumentIssueHttpIntegrationTest extends AbstractPostgresIntegration
     // the fixtures
     // ──────────────────────────────────────
 
-    /** The inline shape, as the JSON a caller states: the five facts and no {@code customerId}. */
-    private static final String INLINE_RFC = "INL020202AB3";
+    /**
+     * The inline shape, as the JSON a caller states: the five facts and no {@code customerId}.
+     *
+     * <p>Thirteen characters on purpose: the inline receiver is a persona física, and the regime the seed states
+     * ({@code 612}) applies only to that type, so the profile is one the pair rule accepts.</p>
+     */
+    private static final String INLINE_RFC = "INLE020202AB3";
 
     private static final String INLINE_NAME = "Fiscal Issue Inline Receiver SA de CV";
 

@@ -59,6 +59,13 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
  * declares, reads the constraint's own definition back, and refuses a code outside both. A hand-written list
  * in this file would pass while both the enum and the schema were wrong in the same way.</p>
  *
+ * <p><b>Why the pair has its own section (S3 of {@code odd/tasks/fiscal-regimen-person-type.md}).</b> The
+ * vocabulary says which codes <b>exist</b>; the authority also requires that the code <b>applies</b> to the person
+ * type the RFC declares ({@code #CFDI40141}), and until this unit the tree validated only the first. Every case in
+ * that section is stated with the RFC as well as the regime, because the pair is what is judged — including the
+ * update that replaces the RFC and leaves the stored regime alone, which is the direction a service that only read
+ * the request would get wrong.</p>
+ *
  * <p><b>Why a superuser connection reads the stored values.</b> {@code companies} is armed by {@code V53}
  * and isolated by its own {@code id}, so an unscoped read through the pool answers zero rows for every role.
  * The container's own user bypasses the policies, which is what makes "nothing was stored" observable at
@@ -74,17 +81,29 @@ class CompanyFiscalIdentityHttpIntegrationTest extends AbstractPostgresIntegrati
     /** The role the controller admits for a create and for an update. */
     private static final String ADMIN_ROLE = "lc-admin";
 
-    /** A regime of the SAT catalog, and the code the positive cases state. */
+    /** A regime of the SAT catalog, and the code the positive cases state: a regime of personas morales. */
     private static final String GENERAL_REGIME = "601";
 
-    /** A second catalog code, so an update is told apart from a literal written at creation. */
+    /**
+     * A second catalog code that applies to the same person type as {@link #GENERAL_REGIME}, so an update is told
+     * apart from a literal written at creation without the update having to change the taxpayer's type.
+     */
+    private static final String NON_PROFIT_REGIME = "603";
+
+    /** A catalog code for physical persons only: the other half of the pair this suite refuses. */
     private static final String PHYSICAL_ACTIVITIES_REGIME = "612";
 
     /** The place of issue a case states: five digits, and deliberately not {@code companies.zip_code}. */
     private static final String PLACE_OF_ISSUE = "06700";
 
-    /** An RFC that is valid for the constraint and unique to this suite in the shared container. */
-    private static final String RFC = "CFIS010101AB1";
+    /**
+     * A valid RFC for the constraint — a persona moral's twelve characters — so the pair with
+     * {@link #GENERAL_REGIME} is legal and the suite is about copying the field and not about the pair.
+     */
+    private static final String RFC = "CFI010101AB1";
+
+    /** A thirteen-character RFC, the persona física type {@link #PHYSICAL_ACTIVITIES_REGIME} applies to. */
+    private static final String PHYSICAL_RFC = "CFIS010101AB1";
 
     /** A code no catalog version carries, so the refusal is the vocabulary's and not a formatting one. */
     private static final String UNKNOWN_REGIME = "999";
@@ -212,7 +231,9 @@ class CompanyFiscalIdentityHttpIntegrationTest extends AbstractPostgresIntegrati
                         .content(body(companyKey, UNKNOWN_REGIME, PLACE_OF_ISSUE)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString(UNKNOWN_REGIME)))
-                .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString(GENERAL_REGIME)));
+                .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString(GENERAL_REGIME)))
+                .andExpect(
+                        jsonPath("$.errors.regimenFiscal").value(containsString("is not in the SAT regime catalog")));
 
         assertThat(countByKey(companyKey))
                 .as("and nothing was stored: the vocabulary is resolved before the insert, not by the CHECK after it")
@@ -270,15 +291,116 @@ class CompanyFiscalIdentityHttpIntegrationTest extends AbstractPostgresIntegrati
         mockMvc.perform(put(BASE_URL + "/" + idOf(companyKey))
                         .with(admin())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(body(companyKey, PHYSICAL_ACTIVITIES_REGIME, null)))
+                        .content(body(companyKey, NON_PROFIT_REGIME, null)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.regimenFiscal").value(PHYSICAL_ACTIVITIES_REGIME))
+                .andExpect(jsonPath("$.regimenFiscal").value(NON_PROFIT_REGIME))
                 .andExpect(jsonPath("$.fiscalZipCode").value(PLACE_OF_ISSUE));
 
         assertThat(stored(companyKey))
                 .as("the stated code replaced the stored one, and the postal code the request did not state "
                         + "kept its value: two fields, two decisions")
-                .isEqualTo(PHYSICAL_ACTIVITIES_REGIME + "|" + PLACE_OF_ISSUE);
+                .isEqualTo(NON_PROFIT_REGIME + "|" + PLACE_OF_ISSUE);
+    }
+
+    // --- the pair: the regime has to apply to the person type the rfc declares (S3) ---
+
+    @Test
+    @DisplayName("a thirteen-character rfc with 601 is a 400 that names the field and the type, and stores nothing")
+    void aPhysicalRfcWithAGeneralRegimeIsRefused() throws Exception {
+        var companyKey = uniqueKey("FISCAL-PAIR-PHYSICAL");
+        createdCompanyKeys.add(companyKey);
+
+        mockMvc.perform(post(BASE_URL)
+                        .with(admin())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(companyKey, PHYSICAL_RFC, GENERAL_REGIME, PLACE_OF_ISSUE)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString(GENERAL_REGIME)))
+                .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString("persona física")))
+                .andExpect(jsonPath("$.errors.rfc").doesNotExist());
+
+        assertThat(countByKey(companyKey))
+                .as("the pair was refused before the insert, so there is no row to correct at stamp time")
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("the same thirteen-character rfc with 612 is created, so what was refused is the pair and not the rfc")
+    void aPhysicalRfcWithAPhysicalRegimeIsAccepted() throws Exception {
+        var companyKey = uniqueKey("FISCAL-PAIR-PHYSICAL-OK");
+        createdCompanyKeys.add(companyKey);
+
+        mockMvc.perform(post(BASE_URL)
+                        .with(admin())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(companyKey, PHYSICAL_RFC, PHYSICAL_ACTIVITIES_REGIME, PLACE_OF_ISSUE)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.regimenFiscal").value(PHYSICAL_ACTIVITIES_REGIME));
+
+        assertThat(stored(companyKey)).isEqualTo(PHYSICAL_ACTIVITIES_REGIME + "|" + PLACE_OF_ISSUE);
+    }
+
+    @Test
+    @DisplayName("a twelve-character rfc with 612 is a 400 that names the field and the type, and stores nothing")
+    void aMoralRfcWithAPhysicalRegimeIsRefused() throws Exception {
+        var companyKey = uniqueKey("FISCAL-PAIR-MORAL");
+        createdCompanyKeys.add(companyKey);
+
+        mockMvc.perform(post(BASE_URL)
+                        .with(admin())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(companyKey, RFC, PHYSICAL_ACTIVITIES_REGIME, PLACE_OF_ISSUE)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString(PHYSICAL_ACTIVITIES_REGIME)))
+                .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString("persona moral")))
+                .andExpect(jsonPath("$.errors.rfc").doesNotExist());
+
+        assertThat(countByKey(companyKey)).isZero();
+    }
+
+    @Test
+    @DisplayName("610 and 626 are created with either rfc, because they are the two that apply to both types")
+    void aRegimeThatAppliesToBothIsAcceptedForEitherType() throws Exception {
+        var physicalKey = uniqueKey("FISCAL-PAIR-BOTH-PHYSICAL");
+        createdCompanyKeys.add(physicalKey);
+        mockMvc.perform(post(BASE_URL)
+                        .with(admin())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(physicalKey, PHYSICAL_RFC, "610", PLACE_OF_ISSUE)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.regimenFiscal").value("610"));
+
+        var moralKey = uniqueKey("FISCAL-PAIR-BOTH-MORAL");
+        createdCompanyKeys.add(moralKey);
+        mockMvc.perform(post(BASE_URL)
+                        .with(admin())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(moralKey, RFC, "626", PLACE_OF_ISSUE)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.regimenFiscal").value("626"));
+    }
+
+    @Test
+    @DisplayName("an update that states only the rfc is judged against the stored regime, and refused naming it")
+    void anUpdateThatStatesOnlyTheRfcIsJudgedAgainstTheStoredRegime() throws Exception {
+        var companyKey = uniqueKey("FISCAL-PAIR-UPDATE");
+        createdCompanyKeys.add(companyKey);
+        createWithFiscalIdentity(companyKey);
+
+        mockMvc.perform(put(BASE_URL + "/" + idOf(companyKey))
+                        .with(admin())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(companyKey, PHYSICAL_RFC, null, null)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString(GENERAL_REGIME)))
+                .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString("persona física")));
+
+        assertThat(storedRfc(companyKey))
+                .as("the refusal happened before the write, so the rfc the update stated was not stored either")
+                .isEqualTo(RFC);
+        assertThat(stored(companyKey))
+                .as("and the regime it would have contradicted is still the one the row declares")
+                .isEqualTo(GENERAL_REGIME + "|" + PLACE_OF_ISSUE);
     }
 
     // --- the vocabulary and its two statements, read back ---
@@ -373,11 +495,19 @@ class CompanyFiscalIdentityHttpIntegrationTest extends AbstractPostgresIntegrati
      * that matters for the update paths is the field being omitted, not the field being null.
      */
     private String body(String companyKey, String regimenFiscal, String fiscalZipCode) {
+        return body(companyKey, RFC, regimenFiscal, fiscalZipCode);
+    }
+
+    /**
+     * The same body with the rfc named, so a case can declare the person type the pair rule reads. The two lengths
+     * are stated constants and never derived here, for the same reason the rule reads the length and nothing else.
+     */
+    private String body(String companyKey, String rfc, String regimenFiscal, String fiscalZipCode) {
         var json = "{\"companyKey\":\"" + companyKey + "\","
                 + "\"companyName\":\"Fiscal Probe\","
                 + "\"tipoPersonaId\":2,"
                 + "\"razonSocial\":\"Fiscal Probe SA\","
-                + "\"rfc\":\"" + RFC + "\","
+                + "\"rfc\":\"" + rfc + "\","
                 + "\"enabled\":true,"
                 + "\"currency\":\"MXN\"";
         if (regimenFiscal != null) {
@@ -409,6 +539,17 @@ class CompanyFiscalIdentityHttpIntegrationTest extends AbstractPostgresIntegrati
                 var statement = connection.prepareStatement(
                         "SELECT coalesce(regimen_fiscal, 'null') || '|' || coalesce(fiscal_zip_code, 'null') "
                                 + "FROM companies WHERE company_key = ?")) {
+            statement.setString(1, companyKey);
+            try (var result = statement.executeQuery()) {
+                result.next();
+                return result.getString(1);
+            }
+        }
+    }
+
+    private String storedRfc(String companyKey) throws SQLException {
+        try (var connection = superuser();
+                var statement = connection.prepareStatement("SELECT rfc FROM companies WHERE company_key = ?")) {
             statement.setString(1, companyKey);
             try (var result = statement.executeQuery()) {
                 result.next();
