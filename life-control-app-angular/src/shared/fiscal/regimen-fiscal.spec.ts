@@ -42,10 +42,19 @@ function javaSource(): string {
  * The pattern is deliberately narrow: enum constants are the only lines that begin with exactly four
  * spaces, an upper-case identifier and a three-digit string in parentheses, so the constructor, the
  * javadoc examples and `code()` cannot be mistaken for one.
+ *
+ * <p>The applicability is optional in the pattern on purpose: `RegimenFiscal` states which person types
+ * each code applies to, beside the code, so a constant reads
+ * `GENERAL_DE_LEY_PERSONAS_MORALES("601", Aplica.MORAL),`. Requiring the single-argument shape made this
+ * reader answer zero codes the day that field arrived — and `angular-ci.yml` filters on this directory,
+ * so nothing here ran on the pull request that changed the enum. What the assertion above pins is the
+ * code list; the applicability is the API's to state and this reader's to ignore.</p>
  */
 function javaCodes(source: string): string[] {
   return Array.from(
-    source.matchAll(/^ {4}[A-Z][A-Z0-9_]*\("(\d{3})"\)[,;]$/gm),
+    source.matchAll(
+      /^ {4}[A-Z][A-Z0-9_]*\("(\d{3})"(?:, Aplica\.[A-Z]+)?\)[,;]$/gm,
+    ),
     (match) => match[1] as string,
   );
 }

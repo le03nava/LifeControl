@@ -44,70 +44,106 @@ import java.util.Optional;
  * re-admitted here, and no code outside the catalog is invented to represent "not declared": the column is
  * <b>nullable</b>, and {@code NULL} is the honest way to say an issuer has not declared its regime yet
  * (S1: required to issue, not to sell).</p>
+ *
+ * <p><b>Why each code also states the person types it applies to.</b> The authority does not stop at "is this code
+ * in the catalog": it refuses a CFDI whose regime does not correspond to the RFC's person type
+ * ({@code 301 [Error #CFDI40141] …}, S1 of {@code odd/tasks/fiscal-regimen-person-type.md}). This enum is where the
+ * catalog is declared — its {@code CHECK} mirror is {@code V102}/{@code V107} — so it is also where the
+ * applicability is declared, beside the code it belongs to, and never derived from a description or from a
+ * constant's name. The values are the catalog's, copied from {@code L3} of that record and pinned in both
+ * directions by {@code RegimenFiscalTest}. {@link Aplica#AMBAS} exists because two codes ({@code 610} and
+ * {@code 626}) apply to both types: "both" is a state, and two booleans would be two facts free to contradict
+ * each other.</p>
+ *
+ * <p><b>What the applicability is not for.</b> It says nothing about issuing: a regime with no RFC on the profile
+ * is still a valid state, because the regime is required to issue and not to sell, and the pair is only judged when
+ * both facts are present. A writer that bypasses the API is not caught here either — the {@code CHECK} enforces the
+ * vocabulary, and the mismatch is an API rule the authority answers at stamp time.</p>
  */
 public enum RegimenFiscal {
 
     /** {@code 601} — General de Ley Personas Morales. */
-    GENERAL_DE_LEY_PERSONAS_MORALES("601"),
+    GENERAL_DE_LEY_PERSONAS_MORALES("601", Aplica.MORAL),
 
     /** {@code 603} — Personas Morales con Fines no Lucrativos. */
-    PERSONAS_MORALES_CON_FINES_NO_LUCRATIVOS("603"),
+    PERSONAS_MORALES_CON_FINES_NO_LUCRATIVOS("603", Aplica.MORAL),
 
     /** {@code 605} — Sueldos y Salarios e Ingresos Asimilados a Salarios. */
-    SUELDOS_Y_SALARIOS_E_INGRESOS_ASIMILADOS("605"),
+    SUELDOS_Y_SALARIOS_E_INGRESOS_ASIMILADOS("605", Aplica.FISICA),
 
     /** {@code 606} — Arrendamiento. */
-    ARRENDAMIENTO("606"),
+    ARRENDAMIENTO("606", Aplica.FISICA),
 
     /** {@code 607} — Régimen de Enajenación o Adquisición de Bienes. */
-    ENAJENACION_O_ADQUISICION_DE_BIENES("607"),
+    ENAJENACION_O_ADQUISICION_DE_BIENES("607", Aplica.FISICA),
 
     /** {@code 608} — Demás ingresos. */
-    DEMAS_INGRESOS("608"),
+    DEMAS_INGRESOS("608", Aplica.FISICA),
 
     /** {@code 610} — Residentes en el Extranjero sin Establecimiento Permanente en México. */
-    RESIDENTES_EN_EL_EXTRANJERO_SIN_ESTABLECIMIENTO_PERMANENTE("610"),
+    RESIDENTES_EN_EL_EXTRANJERO_SIN_ESTABLECIMIENTO_PERMANENTE("610", Aplica.AMBAS),
 
     /** {@code 611} — Ingresos por Dividendos (socios y accionistas). */
-    INGRESOS_POR_DIVIDENDOS("611"),
+    INGRESOS_POR_DIVIDENDOS("611", Aplica.FISICA),
 
     /** {@code 612} — Personas Físicas con Actividades Empresariales y Profesionales. */
-    PERSONAS_FISICAS_CON_ACTIVIDADES_EMPRESARIALES_Y_PROFESIONALES("612"),
+    PERSONAS_FISICAS_CON_ACTIVIDADES_EMPRESARIALES_Y_PROFESIONALES("612", Aplica.FISICA),
 
     /** {@code 614} — Ingresos por intereses. */
-    INGRESOS_POR_INTERESES("614"),
+    INGRESOS_POR_INTERESES("614", Aplica.FISICA),
 
     /** {@code 615} — Régimen de los ingresos por obtención de premios. */
-    INGRESOS_POR_OBTENCION_DE_PREMIOS("615"),
+    INGRESOS_POR_OBTENCION_DE_PREMIOS("615", Aplica.FISICA),
 
     /** {@code 616} — Sin obligaciones fiscales. */
-    SIN_OBLIGACIONES_FISCALES("616"),
+    SIN_OBLIGACIONES_FISCALES("616", Aplica.FISICA),
 
     /** {@code 620} — Sociedades Cooperativas de Producción que optan por diferir sus ingresos. */
-    SOCIEDADES_COOPERATIVAS_DE_PRODUCCION("620"),
+    SOCIEDADES_COOPERATIVAS_DE_PRODUCCION("620", Aplica.MORAL),
 
     /** {@code 621} — Incorporación Fiscal. */
-    INCORPORACION_FISCAL("621"),
+    INCORPORACION_FISCAL("621", Aplica.FISICA),
 
     /** {@code 622} — Actividades Agrícolas, Ganaderas, Silvícolas y Pesqueras. */
-    ACTIVIDADES_AGRICOLAS_GANADERAS_SILVICOLAS_Y_PESQUERAS("622"),
+    ACTIVIDADES_AGRICOLAS_GANADERAS_SILVICOLAS_Y_PESQUERAS("622", Aplica.MORAL),
 
     /** {@code 623} — Opcional para Grupos de Sociedades. */
-    OPCIONAL_PARA_GRUPOS_DE_SOCIEDADES("623"),
+    OPCIONAL_PARA_GRUPOS_DE_SOCIEDADES("623", Aplica.MORAL),
 
     /** {@code 624} — Coordinados. */
-    COORDINADOS("624"),
+    COORDINADOS("624", Aplica.MORAL),
 
     /** {@code 625} — Actividades Empresariales con ingresos a través de Plataformas Tecnológicas. */
-    ACTIVIDADES_EMPRESARIALES_POR_PLATAFORMAS_TECNOLOGICAS("625"),
+    ACTIVIDADES_EMPRESARIALES_POR_PLATAFORMAS_TECNOLOGICAS("625", Aplica.FISICA),
 
     /** {@code 626} — Régimen Simplificado de Confianza (RESICO). */
-    REGIMEN_SIMPLIFICADO_DE_CONFIANZA("626");
+    REGIMEN_SIMPLIFICADO_DE_CONFIANZA("626", Aplica.AMBAS);
+
+    /**
+     * The person types a regime applies to, as the catalog states them: one type or both.
+     *
+     * <p>A nested state instead of two booleans (decision D1): {@code 610} and {@code 626} apply to both, and
+     * "both" is one fact a reviewer can check against the catalog, while two independent flags would be two facts
+     * that can disagree.</p>
+     */
+    public enum Aplica {
+        /** Only a persona física may declare it. */
+        FISICA,
+
+        /** Only a persona moral may declare it. */
+        MORAL,
+
+        /** Either type may declare it. */
+        AMBAS
+    }
 
     private final String code;
 
-    RegimenFiscal(String code) {
+    private final Aplica aplica;
+
+    RegimenFiscal(String code, Aplica aplica) {
         this.code = code;
+        this.aplica = aplica;
     }
 
     /**
@@ -116,6 +152,29 @@ public enum RegimenFiscal {
      */
     public String code() {
         return code;
+    }
+
+    /** The person types this regime applies to, as the catalog states them. */
+    public Aplica aplica() {
+        return aplica;
+    }
+
+    /**
+     * Whether this regime may be declared by the person type an RFC states — the question the stamping authority
+     * answers with {@code CFDI40141}, asked before the profile is written instead of after a draft exists.
+     *
+     * <p>The caller always states a type: {@link PersonaFiscal#ofRfc(String)} answers it as an {@code Optional}, so
+     * "no type declared" never reaches this predicate and is handled one level up, where the pair rule lives.</p>
+     *
+     * @param personaFiscal the type the RFC declares
+     * @return {@code true} when the regime applies to that type
+     */
+    public boolean aplicaA(PersonaFiscal personaFiscal) {
+        return switch (aplica) {
+            case AMBAS -> true;
+            case FISICA -> personaFiscal == PersonaFiscal.FISICA;
+            case MORAL -> personaFiscal == PersonaFiscal.MORAL;
+        };
     }
 
     /**
