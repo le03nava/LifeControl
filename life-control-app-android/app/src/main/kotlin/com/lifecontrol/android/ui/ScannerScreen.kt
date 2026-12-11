@@ -45,6 +45,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
+import com.lifecontrol.android.cart.CartLines
+import com.lifecontrol.android.cart.LineDraft
 import com.lifecontrol.android.data.ScanRepository
 import com.lifecontrol.android.data.Session
 import com.lifecontrol.android.data.StoreResolution
@@ -70,12 +72,20 @@ private sealed interface ScanUiState {
  * the token does not name one ([ScanRepository.store]), it does not pick a row when the scan is
  * ambiguous (`BarcodeResolution`), and it does not add up money — the price shown is the string the
  * server sent, not a number the app recomputed.
+ *
+ * **Add to cart** hangs off the one outcome that decides the article, an `Exact` scan, and hands the
+ * row to [CartState] (S7): the price on the line is the row's own `listPrice`, a row that carries none
+ * is refused before any request is spent, and a refusal from the server is printed under the same card
+ * rather than in a banner that could belong to another scan. The store the sale is opened against is
+ * the one this scan was searched in (S9).
  */
 @Composable
 fun ScannerScreen(
     session: Session,
-    repository: ScanRepository? = null,
+    cart: CartState,
+    onOpenCart: () -> Unit,
     onSignOut: () -> Unit,
+    repository: ScanRepository? = null,
 ) {
     val repo = remember { repository ?: ScanRepository.create() }
     val scope = rememberCoroutineScope()
@@ -94,6 +104,9 @@ fun ScannerScreen(
         if (raw.isNotBlank() && state !is ScanUiState.Searching) {
             cameraArmed = false
             state = ScanUiState.Searching
+            // One scan's answer is not the next scan's: the refusal a previous row earned is cleared
+            // here, not left under a card that had nothing to do with it.
+            cart.clearAddMessage()
             scope.launch {
                 state = repo.scan(raw, session).fold(
                     onSuccess = { ScanUiState.Done(it) },
@@ -101,6 +114,13 @@ fun ScannerScreen(
                 )
             }
         }
+    }
+
+    // S9: the store is the one this scan was searched in, read at click time. A scan that never resolved
+    // a store cannot open a sale, and `CartState.add` says so instead of creating one nowhere.
+    val addToCart: (LineDraft.Ready) -> Unit = { draft ->
+        val storeId = (store as? StoreResolution.Resolved)?.storeId
+        scope.launch { cart.add(session, storeId, draft) }
     }
 
     Column(
@@ -112,7 +132,12 @@ fun ScannerScreen(
                 Text("Scan an article", style = MaterialTheme.typography.headlineSmall)
                 Text("Phase T5 · the server is not modified", style = MaterialTheme.typography.bodySmall)
             }
-            TextButton(onClick = onSignOut) { Text("Sign out") }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onOpenCart) {
+                    Text("Cart (${cart.order?.lines()?.size ?: 0})")
+                }
+                TextButton(onClick = onSignOut) { Text("Sign out") }
+            }
         }
 
         StoreLine(store)
@@ -160,7 +185,13 @@ fun ScannerScreen(
                 Text("Searching…", style = MaterialTheme.typography.bodySmall)
             }
             is ScanUiState.Failed -> Text(current.message, color = MaterialTheme.colorScheme.error)
-            is ScanUiState.Done -> OutcomePanel(current.outcome)
+            is ScanUiState.Done -> OutcomePanel(
+                outcome = current.outcome,
+                adding = cart.adding,
+                addMessage = cart.addError ?: cart.addInfo,
+                addMessageIsError = cart.addError != null,
+                onAddToCart = addToCart,
+            )
         }
     }
 }
@@ -187,7 +218,13 @@ private fun StoreLine(store: StoreResolution?) {
 }
 
 @Composable
-private fun OutcomePanel(outcome: ScanOutcome) {
+private fun OutcomePanel(
+    outcome: ScanOutcome,
+    adding: Boolean,
+    addMessage: String?,
+    addMessageIsError: Boolean,
+    onAddToCart: (LineDraft.Ready) -> Unit,
+) {
     when (outcome) {
         is ScanOutcome.Blank -> Text("Nothing was scanned.", style = MaterialTheme.typography.bodySmall)
         is ScanOutcome.NothingFound -> Text(
@@ -197,6 +234,14 @@ private fun OutcomePanel(outcome: ScanOutcome) {
         is ScanOutcome.Exact -> {
             Text("Exact match", style = MaterialTheme.typography.titleSmall)
             VariantCard(outcome.row)
+            // S7: only the row that decided the article can become a line, and only with its own price.
+            AddToCart(
+                row = outcome.row,
+                adding = adding,
+                message = addMessage,
+                messageIsError = addMessageIsError,
+                onAdd = onAddToCart,
+            )
         }
         is ScanOutcome.Ambiguous -> {
             val reason = when (outcome.reason) {
@@ -232,6 +277,48 @@ private fun VariantCard(row: VariantRow) {
             Text(
                 "list price ${row.listPrice ?: "(not listed)"} · stock ${row.stock ?: "(no position)"}",
                 style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AddToCart(
+    row: VariantRow,
+    adding: Boolean,
+    message: String?,
+    messageIsError: Boolean,
+    onAdd: (LineDraft.Ready) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        when (val draft = CartLines.draft(row)) {
+            is LineDraft.Refused -> {
+                Button(onClick = {}, enabled = false) { Text("Add to cart") }
+                Text(
+                    draft.detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            is LineDraft.Ready -> Button(onClick = { onAdd(draft) }, enabled = !adding) {
+                Text(
+                    if (adding) {
+                        "Adding…"
+                    } else {
+                        "Add to cart · ${draft.listPrice.toPlainString()}"
+                    },
+                )
+            }
+        }
+        if (message != null) {
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (messageIsError) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
             )
         }
     }
