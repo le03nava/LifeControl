@@ -3,6 +3,7 @@ package com.lifecontrol.api.salesreport.controller;
 import static com.lifecontrol.api.common.security.Roles.ADMIN;
 import static com.lifecontrol.api.common.security.Roles.SALES;
 
+import com.lifecontrol.api.salesreport.dto.SalesByItemResponse;
 import com.lifecontrol.api.salesreport.dto.SalesPeriodCutResponse;
 import com.lifecontrol.api.salesreport.service.SalesReportService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -21,8 +22,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * The read side of the sales cut: how much a company took in a period, per store and per currency, and how it was
- * paid ({@code S1}, {@code S3} of {@code odd/tasks/sales-report-period-cut.md}).
+ * The read side of the sales reports: how much a company took in a period, per store and per currency, and how it
+ * was paid ({@code S1}, {@code S3} of {@code odd/tasks/sales-report-period-cut.md}); and what actually sold of each
+ * variant, with its margin and its cancelled lines ({@code S1} of {@code odd/tasks/sales-report-by-item.md}).
  *
  * <p><b>The path nests under {@code /api/companies/{companyId}}</b> for the reason the whole tree does: the
  * company of an operation is the path variable, and {@code TenantScopeFilter} states it — verifying it against
@@ -35,8 +37,9 @@ import org.springframework.web.bind.annotation.RestController;
  * realm contract change with its own provisioning, screens and {@code keycloak-setup.sh} wiring, and the subject
  * of this report is money those two roles already see.</p>
  *
- * <p><b>One response, no pagination</b> ({@code S1}): the payload is one bucket per {@code (currency, store)},
- * not a list of documents, so there is nothing to page.</p>
+ * <p><b>One response, no pagination</b> ({@code S1}): the payload is one bucket per {@code (currency, store)} —
+ * per {@code (currency, store, variant)} for the report by item — and not a list of documents, so there is
+ * nothing to page.</p>
  *
  * <p><b>{@code from} and {@code to} are inclusive business dates</b> compared against the sale's own
  * {@code order_date}, an absent bound is an open end, and an inverted range is a 400 that names both values. An
@@ -44,7 +47,9 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RequestMapping("/api/companies/{companyId}/sales-reports")
-@Tag(name = "Sales Reports", description = "Read models over a company's sales: the period cut of one date range")
+@Tag(
+        name = "Sales Reports",
+        description = "Read models over a company's sales: the period cut and the report by item of one date range")
 public class SalesPeriodCutController {
 
     private final SalesReportService salesReportService;
@@ -75,5 +80,28 @@ public class SalesPeriodCutController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
         return ResponseEntity.ok(salesReportService.periodCut(companyId, from, to));
+    }
+
+    @GetMapping("/by-item")
+    @PreAuthorize("hasAnyRole('" + ADMIN + "','" + SALES + "')")
+    @Operation(
+            summary = "The sales report by item of a date range",
+            description = "One bucket per (currency, store, variant) and one total per currency over the lines of "
+                    + "the completed orders of the range, with the quantity sold, the line's own base, discount, "
+                    + "tax and total, the margin where the ledger froze a cost, and the cancelled lines of the "
+                    + "same bucket as their own figures. Both bounds are inclusive business dates compared "
+                    + "against the sale's own date, an absent bound is an open end, and an inverted range is a "
+                    + "400. Currencies are never added together, tax never enters the margin, and an unknown "
+                    + "cost is null plus a count of uncosted quantity — never a zero margin nobody earned.")
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "The buckets per variant with their margin, and the totals"),
+        @ApiResponse(responseCode = "400", description = "The range ends before it starts"),
+        @ApiResponse(responseCode = "403", description = "The company is not the caller's")
+    })
+    public ResponseEntity<SalesByItemResponse> getByItem(
+            @PathVariable UUID companyId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+        return ResponseEntity.ok(salesReportService.byItem(companyId, from, to));
     }
 }
