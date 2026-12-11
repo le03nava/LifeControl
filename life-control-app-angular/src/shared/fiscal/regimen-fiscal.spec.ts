@@ -52,9 +52,7 @@ function javaSource(): string {
  */
 function javaCodes(source: string): string[] {
   return Array.from(
-    source.matchAll(
-      /^ {4}[A-Z][A-Z0-9_]*\("(\d{3})"(?:, Aplica\.[A-Z]+)?\)[,;]$/gm,
-    ),
+    source.matchAll(/^ {4}[A-Z][A-Z0-9_]*\("(\d{3})"(?:, Aplica\.[A-Z]+)?\)[,;]$/gm),
     (match) => match[1] as string,
   );
 }
