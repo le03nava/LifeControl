@@ -250,6 +250,27 @@ le dan al documento su propio dinero, **derivado en la base** (`odd/tasks/purcha
 
 ---
 
+## Corte de ventas por período (`/sales-reports/period-cut`)
+
+El corte que un operador mira al cerrar el día. El árbol sabía qué asentó el libro (`/accounting/*`) y cuánto ganó
+de cada documento; no sabía cuánto se tomó en un período ni cómo se pagó, aunque `sale_payment` existe desde `V83`
+justamente para eso — su propio javadoc nombra *"a drawer report per method"*. `odd/tasks/sales-report-period-cut.md`.
+
+| Regla | Valor |
+|-------|-------|
+| Dónde vive | `GET /api/companies/{companyId}/sales-reports/period-cut`, paquete `salesreport`: SQL nativo sobre `JdbcTemplate` y **`@Transactional(readOnly = true)` en cada método público**, que no es cosmética — la RLS la instala `TenantScopeJpaTransactionManager#doBegin`, así que una sentencia fuera de esa transacción lee sin alcance |
+| Qué cuenta como venta | Sólo `COMPLETED`. `DRAFT`, `ACTIVE`, `PENDING` y `CANCELLED` se cuentan por estado en `ordersNotCompleted`, para que "0 ventas" y "5 pedidos esperando confirmación" no impriman el mismo reporte |
+| El bucket | Uno por `(moneda, tienda)` con `subtotal`, `discountTotal`, `taxTotal`, `roundingAdjustment`, `totalAmount`, `orderCount` y `averageTicket`, más los pagos agrupados por método **y** dirección. `totals` es su **propia** sentencia agrupada por moneda y nunca un pliegue de los buckets: así un defecto en un bucket aparece como discrepancia en vez de volverse el total |
+| La plata se lee, no se recalcula | Los cinco importes salen de `sales_orders` como están guardados, y `ck_order_total` los sostiene. Nunca de las líneas ni de los pagos: la línea es el sujeto del reporte por artículo, y leerla acá sería una segunda definición que puede discrepar |
+| Ninguna moneda se suma a otra | No hay tipo de cambio en el ecosistema. Una empresa que vende en dos monedas recibe dos totales y ninguno se deriva del otro |
+| Los tres avisos no se esconden | Un pedido completado con `enabled = false` **cuenta** y se nombra en `deletedOrderCount`; un pago cuyo pedido no está `COMPLETED` sale aparte en `paymentsWithoutCompletedOrder`, fuera de todo bucket; y `averageTicket` es `null` con cero pedidos, nunca `0` — por eso un rango vacío no emite ni bucket ni total, que es la única forma de que un ticket promedio en cero sea irrepresentable |
+| Un pago anulado se excluye, no se resta | La regla vigente es que un pago está anulado si una fila de `sale_payment_void` lo nombra, y esa fila entonces no es plata. Un reembolso es una fila con `direction = 'REFUND'` y se agrupa con su dirección a la vista: quien ve sólo un neto no distingue un día de 500 de uno de 1500 con 1000 devueltos. **Hoy nada escribe `REFUND`**, así que el reporte es correcto el día que exista el escritor y no afirma que exista |
+| La pantalla | `/reports/sales-cut`, hoy **sólo `lc-admin`** porque el gate de `/reports` en `app.routes.ts` es `LC_ADMIN`; abrirla a `lc-sales` —que el endpoint sí admite— es una decisión de permisos aparte. No hay selector contra un catálogo de tiendas: la API no tiene un listado de tiendas por empresa (sólo el camino anidado país→región→zona→tienda), así que las opciones salen de los buckets de la respuesta, que es la autoridad sobre qué tiendas tomaron plata |
+| El proceso de auditoría | El paquete `salesreport.controller` deriva el proceso `SALESREPORT`, y `V118` lo siembra: sin esa fila el asiento se descarta con un `WARN` y `ActivityLogIntegrationTest` —que descubre los paquetes `@RestController` de producción en vez de listarlos— falla antes que cualquier otra cosa |
+| Lo que **no** cubre | El turno: `shifts` no tiene `company_id`, así que un bucket por turno necesita la cadena tienda→turno y su propia validación. Y no hay índice `(company_id, order_date)`: el rango se apoya en `idx_so_order_date` y el tenant lo filtra la policy, que alcanza a los tamaños de este árbol y se mide antes de agregar uno |
+
+---
+
 ## Tasas de impuesto por región (`tax_rate`)
 
 El IVA 8% de la región fronteriza y el 16% del resto del país son **el mismo impuesto con otra tasa**, y lo que
