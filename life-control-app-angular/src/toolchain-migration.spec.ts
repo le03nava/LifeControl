@@ -46,15 +46,27 @@ describe('Angular 22 migration invariants', () => {
     };
     const all = { ...pkg.dependencies, ...pkg.devDependencies };
 
-    // One policy for every `@angular/*` package, not two: `@angular/material` requires
-    // `@angular/cdk` exactly `22.3.0` and `@angular/compiler-cli` requires `@angular/compiler`
-    // exactly `22.3.0`, so a caret on any of them can reach a version its peers forbid — and a
-    // caret is exactly what lets `npm install` move one of them alone (issue #895, S2). Reading
-    // the keys instead of listing them is what makes a package added later inherit the policy.
+    // Two version lines, not one, and the split is measured: `@angular/material` requires
+    // `@angular/cdk` exactly and `@angular/compiler-cli` requires `@angular/compiler` exactly, so
+    // a caret anywhere in the framework set lets `npm install` move a package a peer forbids
+    // (issue #895, S2). `@angular/cli` and `@angular/build` are the build tooling — no framework
+    // package requires them as a peer — and they ship on their own cadence: the framework
+    // published 22.3.2 and 22.3.3 while the CLI stopped at 22.3.1, and the framework skipped
+    // 22.3.1 entirely, so one equality across both lines was unsatisfiable above 22.3.0 and froze
+    // every framework patch. Each line is uniform on its own, and they differ only in patch, which is what the
+    // publish cadence allows.
+    // Reading the keys instead of listing them is what makes a package added later inherit the
+    // framework line, which is the stricter one.
     const angularPackages = Object.keys(all).filter((name) => name.startsWith('@angular/'));
     expect(angularPackages).not.toHaveLength(0);
-    for (const name of angularPackages) {
-      expect(all[name], name).toBe('22.3.0');
+    const toolingPackages = new Set(['@angular/build', '@angular/cli']);
+    const frameworkPackages = angularPackages.filter((name) => !toolingPackages.has(name));
+    expect(frameworkPackages).not.toHaveLength(0);
+    for (const name of frameworkPackages) {
+      expect(all[name], name).toBe('22.3.2');
+    }
+    for (const name of toolingPackages) {
+      expect(all[name], name).toBe('22.3.1');
     }
     expect(all['typescript']).toBe('~6.0.3');
     expect(all['angular-eslint']).toBe('22.8.0');

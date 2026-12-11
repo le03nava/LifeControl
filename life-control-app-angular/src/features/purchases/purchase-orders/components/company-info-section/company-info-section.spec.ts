@@ -1,6 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { HttpClientTestingModule } from '@angular/common/http/testing';
-import { of } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { CompanyInfoSection } from './company-info-section';
 import { CompanyService } from '@features/companies/companies/data/company.service';
 import { CompanyCountryService } from '@features/companies/countries/data/company-country.service';
@@ -344,6 +344,20 @@ describe('CompanyInfoSection', () => {
   });
 
   describe('edit mode', () => {
+    /**
+     * The page the server answers when the empty search matches nothing.
+     *
+     * This is the state that made the company step seed the option list itself: the order's company cannot come from
+     * the page, so the cascade has to advance from the `getCompanyById` read.
+     */
+    const emptyCompanyPage = {
+      ...mockCompanies,
+      content: [],
+      totalElements: 0,
+      totalPages: 0,
+      empty: true,
+    };
+
     function createEditFixture(order: PurchaseOrder) {
       const fixture = TestBed.createComponent(CompanyInfoSection);
       fixture.componentRef.setInput('headerForm', headerForm);
@@ -378,6 +392,77 @@ describe('CompanyInfoSection', () => {
 
       expect(companyControls().companyId.value).toBeNull();
       expect(comp.companyDetail()).toBeNull();
+    });
+
+    it('should seed the requested company when the selector page does not list it', () => {
+      companyServiceMock.getCompanySelector = vi.fn().mockReturnValue(of(emptyCompanyPage));
+      // The read echoes the id it was asked for, which is what the API answers.
+      companyServiceMock.getCompanyById = vi.fn().mockReturnValue(of(mockCompanyById));
+
+      const { componentInstance: comp } = createEditFixture(mockOrder);
+
+      expect(companyServiceMock.getCompanyById).toHaveBeenCalledTimes(1);
+      expect(comp.companies().map((option) => option.id)).toContain('comp-1');
+      expect(companyControls().companyId.value).toBe('comp-1');
+    });
+
+    it('should stop when the company read answers without an id', () => {
+      companyServiceMock.getCompanySelector = vi.fn().mockReturnValue(of(emptyCompanyPage));
+      // A read that does not echo the id: seeding the option with the response's own id left the company step's
+      // predicate unsatisfiable, so the synchronous re-entry recursed until the stack ran out.
+      companyServiceMock.getCompanyById = vi.fn().mockReturnValue(of({}));
+
+      const { componentInstance: comp } = createEditFixture(mockOrder);
+
+      expect(companyServiceMock.getCompanyById).toHaveBeenCalledTimes(1);
+      expect(comp.companies().map((option) => option.id)).toContain('comp-1');
+      expect(companyControls().companyId.value).toBe('comp-1');
+    });
+
+    it('should not label the requested company with another company’s name', () => {
+      companyServiceMock.getCompanySelector = vi.fn().mockReturnValue(of(emptyCompanyPage));
+      // A read that answers a different company than the one asked for is a contract violation. The option keeps the
+      // id that was requested, and its label falls back to that id rather than stating another company's name.
+      companyServiceMock.getCompanyById = vi
+        .fn()
+        .mockReturnValue(of({ ...mockCompanyById, id: 'other-9', companyName: 'Otra Empresa' }));
+
+      const { componentInstance: comp } = createEditFixture(mockOrder);
+
+      expect(companyServiceMock.getCompanyById).toHaveBeenCalledTimes(1);
+      expect(comp.companies()).toContainEqual({ id: 'comp-1', name: 'comp-1' });
+      expect(companyControls().companyId.value).toBe('comp-1');
+    });
+
+    it('should issue no second read while a read for the same company is in flight', () => {
+      companyServiceMock.getCompanySelector = vi.fn().mockReturnValue(of(emptyCompanyPage));
+      // Never answers: the guard is what keeps a repeat pass from issuing the same request again.
+      const inFlight = new Subject<never>();
+      companyServiceMock.getCompanyById = vi.fn().mockReturnValue(inFlight.asObservable());
+
+      const fixture = createEditFixture(mockOrder);
+      // A second reconstruction of the same order is a second pass through the cascade's company step.
+      fixture.componentRef.setInput('loadedOrder', { ...mockOrder });
+      fixture.detectChanges();
+
+      expect(companyServiceMock.getCompanyById).toHaveBeenCalledTimes(1);
+      // The cascade parks instead of reading forever: it cannot patch a company it holds no option for.
+      expect(companyControls().companyId.value).toBeNull();
+    });
+
+    it('should request the company again after a failed read', () => {
+      companyServiceMock.getCompanySelector = vi.fn().mockReturnValue(of(emptyCompanyPage));
+      companyServiceMock.getCompanyById = vi
+        .fn()
+        .mockReturnValue(throwError(() => new Error('boom')));
+
+      const fixture = createEditFixture(mockOrder);
+      // A rejection does not leave the company unrequestable: the second reconstruction is a new attempt.
+      fixture.componentRef.setInput('loadedOrder', { ...mockOrder });
+      fixture.detectChanges();
+
+      expect(companyServiceMock.getCompanyById).toHaveBeenCalledTimes(2);
+      expect(companyControls().companyId.value).toBeNull();
     });
   });
 

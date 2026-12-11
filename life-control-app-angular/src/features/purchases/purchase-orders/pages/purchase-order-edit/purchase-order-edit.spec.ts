@@ -1444,10 +1444,16 @@ describe('PurchaseOrderEdit', () => {
       vi.useRealTimers();
     });
 
-    it('should read the catalogue for the order’s own company, before the cascade resolves', () => {
+    it('should read the catalogue for the order’s own company, from the document rather than the cascade', () => {
       // The root cause L7 measured: the read was skipped while the company was still the cascade's to resolve, and
       // nothing re-emitted it. The company now comes from the document itself, which states it.
-      expect(component.orderCompanyId()).toBeNull();
+      //
+      // CHANGED: this assertion read `toBeNull()` and recorded the cascade defect instead of the page's contract —
+      // the company step could never advance because the option was seeded with the read's own id, which the fixture
+      // never echoes. With the option seeded from the requested id the cascade does resolve the order's company, so
+      // the page follows it. The read is still keyed on the document, which is what the assertions below pin.
+      expect(component.orderCompanyId()).toBe('comp-1');
+      expect(productService.getProductsBySupplier).toHaveBeenCalledTimes(1);
       expect(productService.getProductsBySupplier).toHaveBeenCalledWith('comp-1', 'sup-1');
       // Asked for without the `search` parameter, not with an empty one: the picker is offered the supplier's whole
       // catalogue before anyone types (S6).
