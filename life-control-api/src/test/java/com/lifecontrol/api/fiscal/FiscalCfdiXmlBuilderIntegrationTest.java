@@ -52,8 +52,8 @@ import org.xml.sax.SAXException;
  * frozen row set, and a hand-built entity would be a second account of what that row set states. The draft is
  * written by the real {@link FiscalDocumentSnapshotWriter} over the real sale, then read back through the
  * repositories, so every attribute asserted below was produced by the schema's own defaults plus the snapshot —
- * including the four columns the entity cannot set ({@code tipo_comprobante}, {@code metodo_pago},
- * {@code forma_pago}, {@code exportacion}).</p>
+ * including the three columns the schema defaults and the one the snapshot states
+ * ({@code tipo_comprobante}, {@code metodo_pago}, {@code exportacion} and {@code forma_pago}).</p>
  *
  * <p><b>The two catalog facts are stated by this suite and never read by the builder.</b> The currency's scale
  * ({@code MXN}, two decimals) and the authority's {@code Impuesto} ({@code 002} for {@code IVA} and
@@ -95,12 +95,13 @@ class FiscalCfdiXmlBuilderIntegrationTest extends AbstractPostgresIntegrationTes
     private JdbcTemplate jdbc;
 
     /**
-     * The persistence context of this test's transaction, used for one thing: reading back the four header
-     * columns the schema states and the entity cannot write ({@code tipo_comprobante}, {@code metodo_pago},
-     * {@code forma_pago}, {@code exportacion}). Hibernate does not re-read a non-insertable column after an
-     * insert, so without the refresh the entity would carry {@code null} in all four and the builder would be
-     * tested against a row the database does not have. The attempt does the same thing for the same reason
-     * ({@code FiscalDocumentStamper#refreshStatementFacts}).
+     * The persistence context of this test's transaction, used for one thing: reading back the four header columns
+     * the schema and the snapshot state, and which the entity does not carry after the insert —
+     * {@code tipo_comprobante}, {@code metodo_pago} and {@code exportacion}, which {@code V109} defaults and the
+     * entity maps as non-insertable, and {@code forma_pago}, which the snapshot states. Hibernate does not re-read a
+     * non-insertable column after an insert, so without the refresh the entity would carry {@code null} in the three
+     * defaults and the builder would be tested against a row the database does not have. The attempt does the same
+     * thing for the same reason ({@code FiscalDocumentStamper#refreshStatementFacts}).
      */
     @Autowired
     private EntityManager entityManager;
@@ -161,9 +162,10 @@ class FiscalCfdiXmlBuilderIntegrationTest extends AbstractPostgresIntegrationTes
                 .as("Serie and Folio are an optional local convention: absent when the row states none")
                 .isFalse();
         assertThat(comprobante.hasAttribute("Folio")).isFalse();
-        assertThat(comprobante.hasAttribute("FormaPago"))
-                .as("FormaPago is conditional in the fourth revision and the row states none yet")
-                .isFalse();
+        assertThat(attribute(comprobante, "FormaPago"))
+                .as("the document states the code of the method the sale was paid with (S2), read from "
+                        + "payment_methods.sat_payment_form_code instead of inferred from its name")
+                .isEqualTo(FiscalDocumentSeed.PAYMENT_FORM_CODE);
 
         var emisor = first(document, "Emisor");
         assertThat(attribute(emisor, "Rfc")).isEqualTo(issuerRfc());

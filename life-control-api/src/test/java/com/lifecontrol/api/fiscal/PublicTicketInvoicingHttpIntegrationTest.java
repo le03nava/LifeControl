@@ -165,7 +165,7 @@ class PublicTicketInvoicingHttpIntegrationTest extends AbstractPostgresIntegrati
         try {
             for (var tenant : tenants) {
                 var company = tenant.company();
-                deleteTheDocumentTree(company);
+                deleteTheAppendOnlyRows(company);
                 TenantFixtures.deleteBook(company);
                 TenantFixtures.inTenant(
                         company, () -> deleteTheFixtureTree().forEach(statement -> jdbc.update(statement, company)));
@@ -177,10 +177,18 @@ class PublicTicketInvoicingHttpIntegrationTest extends AbstractPostgresIntegrati
     }
 
     /**
-     * The document tree this case stamped, leaf-first, on the container's own login with the append-only triggers
-     * suppressed for one transaction. The reason is in {@link #deleteTheCompanyThisCaseCommitted()}.
+     * The rows this case committed to the append-only tables — the document tree and the payment the seed writes —
+     * leaf-first, on the container's own login with the append-only triggers suppressed for one transaction. The
+     * reason is in {@link #deleteTheCompanyThisCaseCommitted()}.
+     *
+     * <p><b>Why the payment is here and not in the fixture tree below.</b> {@code FiscalDocumentSeed} pays for the
+     * sale it completes, because since {@code odd/tasks/cfdi-payment-form.md} a document states the form the money
+     * arrived by and a sale with no payment is refused. {@code V83} makes {@code sale_payment} append-only in the
+     * same two halves as the document, and its {@code fk_payment_order_same_company} is what refuses the
+     * {@code sales_orders} delete below while the row exists, so it goes through the one mechanism that can remove
+     * an irreversible row without weakening the invariant that makes it one.</p>
      */
-    private static void deleteTheDocumentTree(UUID companyId) {
+    private static void deleteTheAppendOnlyRows(UUID companyId) {
         try (var connection = CLEANUP.getConnection()) {
             connection.setAutoCommit(false);
             try {
@@ -190,7 +198,9 @@ class PublicTicketInvoicingHttpIntegrationTest extends AbstractPostgresIntegrati
                 for (var sql : List.of(
                         "DELETE FROM fiscal_document_artifact WHERE company_id = ?",
                         "DELETE FROM fiscal_document_line WHERE company_id = ?",
-                        "DELETE FROM fiscal_document WHERE company_id = ?")) {
+                        "DELETE FROM fiscal_document WHERE company_id = ?",
+                        "DELETE FROM sale_payment_void WHERE company_id = ?",
+                        "DELETE FROM sale_payment WHERE company_id = ?")) {
                     try (var prepared = connection.prepareStatement(sql)) {
                         prepared.setObject(1, companyId);
                         prepared.executeUpdate();

@@ -608,6 +608,37 @@ class FiscalDocumentSchemaMigrationIntegrationTest extends AbstractPostgresInteg
                 .isEqualTo("SALES_ORDER");
     }
 
+    // --- S1: the payment-method catalog states the authority's payment form (V117) ---
+
+    @Test
+    @DisplayName("V117 adds payment_methods.sat_payment_form_code as a nullable two-character column, and the "
+            + "backfill gives the four rows V3 seeded their real c_FormaPago code")
+    void thePaymentFormColumnIsNullableAndTheSeededRowsDeclareTheirCode() throws Exception {
+        migrateTo(PRE_UNIT_HEAD);
+        migrateToHead();
+
+        assertThat(read("SELECT data_type || ':' || coalesce(character_maximum_length::text, '-')"
+                        + " || ':' || is_nullable FROM information_schema.columns"
+                        + " WHERE table_schema = 'public' AND table_name = 'payment_methods'"
+                        + " AND column_name = 'sat_payment_form_code'"))
+                .as("S1: the code is VARCHAR(2) and nullable on purpose — a row without one stays a legal catalog "
+                        + "edit, and what refuses is the stamp, by name (D4). Fewer than two characters would "
+                        + "silently truncate the authority's code and a NOT NULL would refuse the operator the "
+                        + "edit instead of the document")
+                .isEqualTo("character varying:2:YES");
+
+        assertThat(read("SELECT string_agg(e.name || '=' || coalesce(pm.sat_payment_form_code, 'NONE'), ','"
+                        + " ORDER BY e.name)"
+                        + " FROM (VALUES ('efectivo', '01'), ('transferencia', '03'), ('tarjeta crédito', '04'),"
+                        + " ('tarjeta débito', '28')) AS e(name, code)"
+                        + " LEFT JOIN payment_methods pm ON lower(pm.payment_method_name) = e.name"))
+                .as("S1: the four rows V3:384-398 seeded carry the c_FormaPago code of what they are, read back by "
+                        + "their lower-cased name — the key the backfill uses, because a deployment that renamed "
+                        + "a row keeps it without a code instead of receiving a guessed one. 'NONE' is how a row "
+                        + "the backfill missed shows up as a failure instead of as a value")
+                .isEqualTo("efectivo=01,tarjeta crédito=04,tarjeta débito=28,transferencia=03");
+    }
+
     // --- migrations ---
 
     private void migrateTo(String target) {
