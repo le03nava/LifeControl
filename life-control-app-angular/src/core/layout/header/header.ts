@@ -224,6 +224,21 @@ export class Header implements OnInit {
       });
     }
 
+    // Corte de ventas es el segundo reporte de la familia de Reportes: el corte de un rango por tienda y forma
+    // de pago, de sólo lectura (`S9` de `odd/tasks/sales-report-period-cut.md`). Se ofrece al mismo rol que la
+    // entrada Reportes porque la ruta padre `/reports` está gateada en `lc-admin`: ofrecerlo a `lc-sales`
+    // prometería una pantalla que el router manda a `/unauthorized`, aunque el endpoint acepte ese rol. Se agrega
+    // al final para no mover ninguna entrada existente, con el siguiente id libre después de Clientes, y
+    // `summarize` no lo usa ningún vecino: `assessment` es de Reportes.
+    if (this.isAdmin()) {
+      menuItems.push({
+        id: '13',
+        routeLink: '/reports/sales-cut',
+        textLink: 'Corte de ventas',
+        icon: 'summarize',
+      });
+    }
+
     return menuItems;
   });
 

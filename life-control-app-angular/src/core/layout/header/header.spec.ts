@@ -139,7 +139,7 @@ describe('Header', () => {
       expect(companiesItem).toBeDefined();
       expect(companiesItem?.textLink).toBe('Companies');
       expect(items.some((i) => i.routeLink === '/users-admin')).toBe(true);
-      expect(items.length).toBe(11); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Configuración + Clientes
+      expect(items.length).toBe(12); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Corte de ventas + Configuración + Clientes
     });
 
     it('should NOT show Companies menu when user has no company client roles', () => {
@@ -227,7 +227,7 @@ describe('Header', () => {
       expect(component.isCompanyRole()).toBe(true);
       const items = component.items();
       expect(items.some((i) => i.routeLink === '/users-admin')).toBe(true);
-      expect(items.length).toBe(11); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Configuración + Clientes
+      expect(items.length).toBe(12); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Corte de ventas + Configuración + Clientes
     });
 
     it('should NOT show Users Admin for lc-company role', () => {
@@ -534,7 +534,7 @@ describe('Header', () => {
       const items = component.items();
       const salesItem = items.find((i) => i.routeLink === '/sales');
       expect(salesItem).toBeDefined();
-      expect(items.length).toBe(11); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Configuración + Clientes
+      expect(items.length).toBe(12); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Corte de ventas + Configuración + Clientes
     });
 
     it('should reset isSalesRole on AuthLogout event', () => {
@@ -891,8 +891,8 @@ describe('Header', () => {
     });
 
     it('should keep every pre-existing entry and its id in the order they had', () => {
-      // PRESERVE pin for the menu these entries were appended to: adding Reportes and
-      // then Configuración must not reorder, re-id or drop an entry that was already there.
+      // PRESERVE pin for the menu these entries were appended to: adding Reportes, Configuración and
+      // then Corte de ventas must not reorder, re-id or drop an entry that was already there.
       const { component } = setup(['lc-admin']);
       const items = component.items();
 
@@ -908,6 +908,7 @@ describe('Header', () => {
         '10',
         '11',
         '12',
+        '13',
       ]);
       expect(items.map((i) => i.routeLink)).toEqual([
         '/companies',
@@ -921,7 +922,40 @@ describe('Header', () => {
         '/reports',
         '/configuration',
         '/customers',
+        '/reports/sales-cut',
       ]);
+    });
+
+    it('should offer Corte de ventas to lc-admin, appended with the next free id', () => {
+      const { component } = setup(['lc-admin']);
+      const items = component.items();
+      const salesCut = items.find((i) => i.routeLink === '/reports/sales-cut');
+
+      expect(salesCut).toBeDefined();
+      expect(salesCut?.textLink).toBe('Corte de ventas');
+      // The next unused id after `12` Clientes; the Reports entry keeps `10`.
+      expect(salesCut?.id).toBe('13');
+      expect(items.find((i) => i.routeLink === '/reports')?.id).toBe('10');
+      // Appended, not inserted: every entry above keeps its pinned position.
+      expect(items[items.length - 1].routeLink).toBe('/reports/sales-cut');
+    });
+
+    it('should NOT offer Corte de ventas to a sales-only user the route refuses', () => {
+      // The endpoint admits `lc-sales`, but the `/reports` route's parent gate is `lc-admin` only, so an
+      // entry offered to a sales user would promise a screen the router answers with `/unauthorized`.
+      const { component } = setup(['lc-sales']);
+
+      expect(component.items().some((i) => i.routeLink === '/reports/sales-cut')).toBe(false);
+    });
+
+    it('should render the Corte de ventas label as a link to the cut, with no caret and no panel', () => {
+      const { fixture } = setup(['lc-admin']);
+      const entry = findNavItem(fixture, 'Corte de ventas');
+
+      expect(entry).toBeDefined();
+      expect(entry?.querySelector('a')?.getAttribute('href')).toBe('/reports/sales-cut');
+      expect(entry?.querySelector('.submenu-trigger')).toBeNull();
+      expect(entry?.querySelector('mat-menu')).toBeNull();
     });
   });
 
