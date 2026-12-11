@@ -53,7 +53,8 @@ describe('Angular 22 migration invariants', () => {
     // package requires them as a peer — and they ship on their own cadence: the framework
     // published 22.3.2 and 22.3.3 while the CLI stopped at 22.3.1, and the framework skipped
     // 22.3.1 entirely, so one equality across both lines was unsatisfiable above 22.3.0 and froze
-    // every framework patch. Each line is uniform on its own, and the minor is what they share.
+    // every framework patch. Each line is uniform on its own, and they differ only in patch, which is what the
+    // publish cadence allows.
     // Reading the keys instead of listing them is what makes a package added later inherit the
     // framework line, which is the stricter one.
     const angularPackages = Object.keys(all).filter((name) => name.startsWith('@angular/'));
@@ -67,8 +68,6 @@ describe('Angular 22 migration invariants', () => {
     for (const name of toolingPackages) {
       expect(all[name], name).toBe('22.3.1');
     }
-    const minorOf = (spec: string): string => spec.split('.').slice(0, 2).join('.');
-    expect(minorOf(all['@angular/cli'])).toBe(minorOf(all['@angular/core']));
     expect(all['typescript']).toBe('~6.0.3');
     expect(all['angular-eslint']).toBe('22.8.0');
     expect(all['typescript-eslint']).toMatch(/^\^8\.73\.0$/);

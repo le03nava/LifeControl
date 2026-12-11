@@ -92,6 +92,16 @@ export class CompanyCascadeService {
   private targets: CascadeTargets | null = null;
   private detailCompanyId: string | null = null;
 
+  /**
+   * Company whose details read is in flight, if any.
+   *
+   * The company step runs again from the read's own `next`, so a second pass must not issue the same request: the
+   * read is what the cascade is waiting on, and issuing it twice turns a slow or silent API into an unbounded
+   * request loop instead of one parked cascade. Cleared on `error` and on every company change, which is the path that
+   * makes the same id requestable again.
+   */
+  private pendingCompanyId: string | null = null;
+
   // ══════════════════════════════════════════════════════════
   // BINDING
   // ══════════════════════════════════════════════════════════
@@ -302,6 +312,10 @@ export class CompanyCascadeService {
   // ══════════════════════════════════════════════════════════
 
   private loadCompanyDetails(companyId: string): void {
+    if (this.pendingCompanyId === companyId) {
+      return;
+    }
+    this.pendingCompanyId = companyId;
     this.companyDetailLoading.set(true);
     this.companyService
       .getCompanyById(companyId)
@@ -311,14 +325,22 @@ export class CompanyCascadeService {
           this.detailCompanyId = companyId;
           this.companyDetail.set(this.formatCompanyDetail(company));
           this.companyDetailLoading.set(false);
+          // Seeded with the id that was asked for, never with the response's own: a read that does not echo it would
+          // leave the company step's predicate unsatisfiable, so the synchronous re-entry above would recurse until the
+          // stack ran out instead of advancing the cascade. The name is trusted only when the read echoed that id —
+          // stating another company's name on our option would be a false fact, and the label falls back to the id.
+          const seededName = company.id === companyId ? company.companyName : companyId;
           this.companies.update((list) =>
-            list.some((c) => c.id === company.id)
+            list.some((c) => c.id === companyId)
               ? list
-              : [{ id: company.id, name: company.companyName }, ...list],
+              : [{ id: companyId, name: seededName }, ...list],
           );
           this.advanceCascade();
         },
-        error: () => this.companyDetailLoading.set(false),
+        error: () => {
+          this.pendingCompanyId = null;
+          this.companyDetailLoading.set(false);
+        },
       });
   }
 
@@ -427,6 +449,7 @@ export class CompanyCascadeService {
     this.targets = null;
     this.companyDetail.set(null);
     this.detailCompanyId = null;
+    this.pendingCompanyId = null;
     this.countries.set([]);
     this.regions.set([]);
     this.zones.set([]);
