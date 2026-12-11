@@ -1,0 +1,252 @@
+<div class="sales-cut-page">
+  <app-page-header
+    title="Corte de ventas"
+    subtitle="Ventas completadas por tienda y forma de pago, con los totales de cada moneda"
+  />
+
+  <!--
+    The two bounds the endpoint accepts, and the store the page uses as a view filter. The
+    store choice never travels in the request: the endpoint filters by range only.
+  -->
+  <div class="filters-section">
+    <mat-form-field appearance="outline" class="date-field" subscriptSizing="dynamic">
+      <mat-label>Desde</mat-label>
+      <input
+        matInput
+        type="date"
+        [value]="fromDate()"
+        (input)="fromDate.set($any($event.target).value)"
+      />
+    </mat-form-field>
+
+    <mat-form-field appearance="outline" class="date-field" subscriptSizing="dynamic">
+      <mat-label>Hasta</mat-label>
+      <input
+        matInput
+        type="date"
+        [value]="toDate()"
+        (input)="toDate.set($any($event.target).value)"
+      />
+    </mat-form-field>
+
+    <mat-form-field appearance="outline" class="store-field" subscriptSizing="dynamic">
+      <mat-label>Tienda</mat-label>
+      <mat-select
+        data-testid="store-filter"
+        [value]="selectedStoreId()"
+        [disabled]="storeOptions().length === 0"
+        (selectionChange)="selectedStoreId.set($event.value)"
+        aria-label="Tienda"
+      >
+        <mat-option [value]="null">Todas las tiendas</mat-option>
+        @for (store of storeOptions(); track store.id) {
+          <mat-option [value]="store.id">{{ store.label }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+  </div>
+
+  @if (loading()) {
+    <!--
+      Nothing numeric while the answer of these filters is unknown: no zero, no placeholder total.
+    -->
+    <p class="loading-text" data-testid="cut-loading">Cargando el corte de ventas...</p>
+  } @else if (error(); as err) {
+    <div class="error-state" data-testid="cut-error">
+      <mat-icon fontIcon="error" />
+      <p>{{ err }}</p>
+      <button mat-stroked-button type="button" data-testid="retry-cut" (click)="retry()">
+        Reintentar
+      </button>
+    </div>
+  } @else if (report(); as cut) {
+    <section class="buckets" data-testid="cut-buckets">
+      <h2 class="section-title">Por tienda</h2>
+
+      @if (buckets().length > 0) {
+        @for (bucket of buckets(); track bucket.currency + bucket.storeId) {
+          <mat-card appearance="outlined" class="bucket-card" data-testid="bucket-card">
+            <mat-card-header>
+              <mat-card-title>{{ storeLabel(bucket) }}</mat-card-title>
+              <mat-card-subtitle>
+                {{ bucket.currency }} · {{ bucket.orderCount }} tickets
+              </mat-card-subtitle>
+            </mat-card-header>
+
+            <mat-card-content>
+              <dl class="money-parts">
+                <dt>Subtotal</dt>
+                <dd>{{ bucket.subtotal | money: bucket.currency }}</dd>
+
+                <dt>Descuento</dt>
+                <dd>{{ bucket.discountTotal | money: bucket.currency }}</dd>
+
+                <dt>Impuesto</dt>
+                <dd>{{ bucket.taxTotal | money: bucket.currency }}</dd>
+
+                <dt>Redondeo</dt>
+                <dd>{{ bucket.roundingAdjustment | money: bucket.currency }}</dd>
+
+                <dt>Total</dt>
+                <dd>{{ bucket.totalAmount | money: bucket.currency }}</dd>
+
+                <dt>Ticket promedio</dt>
+                <dd data-testid="bucket-average-ticket">
+                  @if (bucket.averageTicket === null) {
+                    —
+                  } @else {
+                    {{ bucket.averageTicket | money: bucket.currency }}
+                  }
+                </dd>
+
+                <dt>Órdenes eliminadas</dt>
+                <dd data-testid="bucket-deleted">{{ bucket.deletedOrderCount }}</dd>
+              </dl>
+
+              <h3 class="subsection-title">Cobro por método</h3>
+              @if (bucket.payments.length > 0) {
+                <table class="payments-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Método</th>
+                      <th scope="col">Sentido</th>
+                      <th scope="col">Pagos</th>
+                      <th scope="col">Monto</th>
+                      <th scope="col">Recibido</th>
+                      <th scope="col">Cambio</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (payment of bucket.payments; track payment.methodId + payment.direction) {
+                      <tr data-testid="payment-row">
+                        <td>{{ payment.methodName }}</td>
+                        <td>{{ directionLabel(payment.direction) }}</td>
+                        <td>{{ payment.paymentCount }}</td>
+                        <td>{{ payment.amount | money: bucket.currency }}</td>
+                        <td>{{ payment.tenderedAmount | money: bucket.currency }}</td>
+                        <td>{{ payment.changeAmount | money: bucket.currency }}</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              } @else {
+                <p class="muted">La tienda no tiene cobros registrados en este rango.</p>
+              }
+            </mat-card-content>
+          </mat-card>
+        }
+      } @else {
+        <p class="empty-state" data-testid="cut-empty">
+          No hay ventas completadas en este período para las tiendas elegidas.
+        </p>
+      }
+    </section>
+
+    <section class="totals" data-testid="cut-totals">
+      <!--
+        One statement per currency, exactly as the answer groups it: two currencies are never added
+        together, and the screen never folds these rows out of the buckets above.
+      -->
+      <h2 class="section-title">Totales por moneda (toda la empresa)</h2>
+
+      @if (cut.totals.length > 0) {
+        <div class="totals-table-wrapper">
+          <table class="totals-table">
+            <thead>
+              <tr>
+                <th scope="col">Moneda</th>
+                <th scope="col">Tickets</th>
+                <th scope="col">Eliminadas</th>
+                <th scope="col">Subtotal</th>
+                <th scope="col">Descuento</th>
+                <th scope="col">Impuesto</th>
+                <th scope="col">Redondeo</th>
+                <th scope="col">Total</th>
+                <th scope="col">Ticket promedio</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (total of cut.totals; track total.currency) {
+                <tr data-testid="totals-row">
+                  <td>{{ total.currency }}</td>
+                  <td>{{ total.orderCount }}</td>
+                  <td>{{ total.deletedOrderCount }}</td>
+                  <td>{{ total.subtotal | money: total.currency }}</td>
+                  <td>{{ total.discountTotal | money: total.currency }}</td>
+                  <td>{{ total.taxTotal | money: total.currency }}</td>
+                  <td>{{ total.roundingAdjustment | money: total.currency }}</td>
+                  <td>{{ total.totalAmount | money: total.currency }}</td>
+                  <td data-testid="totals-average-ticket">
+                    @if (total.averageTicket === null) {
+                      —
+                    } @else {
+                      {{ total.averageTicket | money: total.currency }}
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      } @else {
+        <p class="muted">El rango no tiene ventas completadas: no hay totales que mostrar.</p>
+      }
+    </section>
+
+    <section class="anomalies" data-testid="cut-anomalies">
+      <!--
+        What the cut leaves outside the money, said in words so it can never be mistaken for a bucket:
+        nothing here is added to the totals and nothing here disappears because it is inconvenient.
+      -->
+      <h2 class="section-title">Lo que el corte deja afuera</h2>
+      <p class="muted">
+        Estas cifras no están sumadas en los totales: son lo que quedó fuera de las ventas
+        completadas.
+      </p>
+
+      <div class="anomaly-block">
+        <h3 class="subsection-title">Órdenes que no están completadas</h3>
+        @if (cut.ordersNotCompleted.length > 0) {
+          <ul data-testid="orders-not-completed">
+            @for (row of cut.ordersNotCompleted; track row.status) {
+              <li>{{ row.status }}: {{ row.count }}</li>
+            }
+          </ul>
+        } @else {
+          <p class="muted">Ninguna orden quedó fuera de completada en el rango.</p>
+        }
+      </div>
+
+      <div class="anomaly-block">
+        <h3 class="subsection-title">Pagos sin una orden completada</h3>
+        @if (cut.paymentsWithoutCompletedOrder.length > 0) {
+          <ul data-testid="payments-without-completed">
+            @for (row of cut.paymentsWithoutCompletedOrder; track row.currency) {
+              <li>
+                {{ row.currency }}: {{ row.paymentCount }} pagos ·
+                {{ row.amount | money: row.currency }}
+              </li>
+            }
+          </ul>
+        } @else {
+          <p class="muted">Ningún pago quedó fuera de una orden completada.</p>
+        }
+      </div>
+
+      <div class="anomaly-block">
+        <h3 class="subsection-title">Órdenes completadas eliminadas</h3>
+        @if (cut.totals.length > 0) {
+          <ul data-testid="deleted-orders">
+            @for (total of cut.totals; track total.currency) {
+              <li>{{ total.currency }}: {{ total.deletedOrderCount }} órdenes eliminadas</li>
+            }
+          </ul>
+        } @else {
+          <p class="muted">No hay órdenes eliminadas que contar en el rango.</p>
+        }
+      </div>
+    </section>
+  } @else {
+    <p class="muted" data-testid="cut-no-company">Elegí una empresa para ver el corte de ventas.</p>
+  }
+</div>
