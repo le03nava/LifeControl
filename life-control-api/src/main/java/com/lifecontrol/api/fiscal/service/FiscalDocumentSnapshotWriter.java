@@ -6,6 +6,7 @@ import com.lifecontrol.api.company.repository.CompanyRepository;
 import com.lifecontrol.api.customer.model.Customer;
 import com.lifecontrol.api.customer.repository.CustomerRepository;
 import com.lifecontrol.api.customer.service.CustomerService;
+import com.lifecontrol.api.fiscal.FiscalPaymentForm;
 import com.lifecontrol.api.fiscal.FiscalPaymentMethod;
 import com.lifecontrol.api.fiscal.dto.FiscalDocumentDraft;
 import com.lifecontrol.api.fiscal.dto.FiscalReceiverRequest;
@@ -13,6 +14,7 @@ import com.lifecontrol.api.fiscal.exception.FiscalAttemptConflictException;
 import com.lifecontrol.api.fiscal.exception.FiscalAttemptKeyRequiredException;
 import com.lifecontrol.api.fiscal.exception.FiscalIssuerProfileIncompleteException;
 import com.lifecontrol.api.fiscal.exception.FiscalLineKeyMissingException;
+import com.lifecontrol.api.fiscal.exception.FiscalPaymentFormNotStateableException;
 import com.lifecontrol.api.fiscal.exception.FiscalReceiverContradictionException;
 import com.lifecontrol.api.fiscal.exception.FiscalReceiverDivergenceException;
 import com.lifecontrol.api.fiscal.exception.FiscalReceiverProfileIncompleteException;
@@ -26,6 +28,7 @@ import com.lifecontrol.api.fiscal.model.FiscalDocumentLine;
 import com.lifecontrol.api.fiscal.repository.FiscalDocumentLineRepository;
 import com.lifecontrol.api.fiscal.repository.FiscalDocumentRepository;
 import com.lifecontrol.api.measureunit.repository.MeasureUnitRepository;
+import com.lifecontrol.api.paymentmethod.repository.PaymentMethodRepository;
 import com.lifecontrol.api.product.model.Product;
 import com.lifecontrol.api.product.model.ProductVariant;
 import com.lifecontrol.api.product.repository.ProductRepository;
@@ -33,6 +36,7 @@ import com.lifecontrol.api.product.repository.ProductVariantRepository;
 import com.lifecontrol.api.salesorder.model.SalesOrder;
 import com.lifecontrol.api.salesorder.model.SalesOrderItem;
 import com.lifecontrol.api.salesorder.model.SalesOrderState;
+import com.lifecontrol.api.salesorder.repository.SalePaymentRepository;
 import com.lifecontrol.api.salesorder.repository.SalesOrderItemRepository;
 import com.lifecontrol.api.salesorder.repository.SalesOrderRepository;
 import com.lifecontrol.api.tax.repository.TaxCodeRepository;
@@ -160,6 +164,8 @@ public class FiscalDocumentSnapshotWriter {
     private final TaxCodeRepository taxCodeRepository;
     private final FiscalDocumentRepository fiscalDocumentRepository;
     private final FiscalDocumentLineRepository fiscalDocumentLineRepository;
+    private final SalePaymentRepository salePaymentRepository;
+    private final PaymentMethodRepository paymentMethodRepository;
     private final CurrentUserContext currentUserContext;
 
     public FiscalDocumentSnapshotWriter(
@@ -174,6 +180,8 @@ public class FiscalDocumentSnapshotWriter {
             TaxCodeRepository taxCodeRepository,
             FiscalDocumentRepository fiscalDocumentRepository,
             FiscalDocumentLineRepository fiscalDocumentLineRepository,
+            SalePaymentRepository salePaymentRepository,
+            PaymentMethodRepository paymentMethodRepository,
             CurrentUserContext currentUserContext) {
         this.salesOrderRepository = salesOrderRepository;
         this.salesOrderItemRepository = salesOrderItemRepository;
@@ -186,6 +194,8 @@ public class FiscalDocumentSnapshotWriter {
         this.taxCodeRepository = taxCodeRepository;
         this.fiscalDocumentRepository = fiscalDocumentRepository;
         this.fiscalDocumentLineRepository = fiscalDocumentLineRepository;
+        this.salePaymentRepository = salePaymentRepository;
+        this.paymentMethodRepository = paymentMethodRepository;
         this.currentUserContext = currentUserContext;
     }
 
@@ -294,8 +304,12 @@ public class FiscalDocumentSnapshotWriter {
         var documentReceiver = requireReceiver(sale, receiver);
         requireIssuer(company);
         var lines = snapshotLines(sale);
+        // Resolved after the replay, because a document that already exists states the catalogs as they stood, and
+        // before the first write, because this is the one catalog read whose absence makes the document
+        // unstampable rather than merely incomplete (S3).
+        var formaPago = requirePaymentForm(sale);
 
-        var document = writeDocument(sale, company, documentReceiver, key, statedActor);
+        var document = writeDocument(sale, company, documentReceiver, key, statedActor, formaPago);
         writeLines(document, lines);
 
         logger.info(
@@ -357,6 +371,36 @@ public class FiscalDocumentSnapshotWriter {
      */
     private static String metodoPagoOf(SalesOrder sale) {
         return FiscalPaymentMethod.PUE;
+    }
+
+    /**
+     * The {@code c_FormaPago} code the document of this sale states, read from the method it was paid with.
+     *
+     * <p><b>Why this is not {@link #metodoPagoOf}'s sibling in shape.</b> {@code MetodoPago} is a constant because no
+     * column of a sale states it ({@code V109:125}'s default is the whole answer). {@code FormaPago} is the opposite:
+     * the authority requires it on an {@code Ingreso}, nothing defaults it, and the only fact that can supply it is
+     * the method the money arrived by — so it is <b>read</b>, from the sale's non-voided charges and then from the
+     * catalog row they name. {@code FiscalPaymentForm} holds the two decisions, and this method holds the two reads
+     * so that every refusal lands before {@code writeDocument} writes a row.</p>
+     *
+     * <p><b>Why the form is read from the method and not stored on the sale.</b> {@code forma_pago} is the form the money took and
+     * {@code payment_methods} is the catalog the operator edits; joining them here instead of at the ABM means the
+     * large catalog has one reader of the code that actually stamps, which is the only reader that exists
+     * ({@code S1}).</p>
+     *
+     * @throws FiscalPaymentFormNotStateableException when the sale has no non-voided payment, when its payments name
+     *     more than one distinct method, or when the single method declares no code
+     */
+    private String requirePaymentForm(SalesOrder sale) {
+        var methodIds = salePaymentRepository.findDistinctChargedMethodIds(sale.getCompanyId(), sale.getId());
+        var methodId = FiscalPaymentForm.requireOneMethod(sale.getId(), methodIds);
+        var method = paymentMethodRepository
+                .findById(methodId)
+                .orElseThrow(() -> new IllegalStateException("Sale " + sale.getId() + " was paid with method "
+                        + methodId + " and the catalog row is not visible, so the document has no payment form to"
+                        + " state. sale_payment.method_id is a foreign key, so this is not a missing row."));
+        return FiscalPaymentForm.requireCode(
+                sale.getId(), methodId, method.getPaymentMethodName(), method.getSatPaymentFormCode());
     }
 
     private Company requireCompany(UUID companyId) {
@@ -811,7 +855,12 @@ public class FiscalDocumentSnapshotWriter {
      * ({@code L9}(g)) — see the class javadoc.</p>
      */
     private FiscalDocument writeDocument(
-            SalesOrder sale, Company company, Customer customer, String attemptKey, String statedActor) {
+            SalesOrder sale,
+            Company company,
+            Customer customer,
+            String attemptKey,
+            String statedActor,
+            String formaPago) {
         var subtotal = sale.getSubtotal();
         var discount = sale.getDiscountTotal();
         var taxTransferred = sale.getTaxTotal();
@@ -835,6 +884,9 @@ public class FiscalDocumentSnapshotWriter {
         document.setEmisorRegimen(company.getRegimenFiscal());
         document.setLugarExpedicion(company.getFiscalZipCode());
         document.setCurrency(currencyOf(sale));
+        // The one fact of the snapshot that Java writes instead of the schema: `V109` gives `forma_pago` no default,
+        // because a default would be a code invented for a method nobody declared (`V117`).
+        document.setFormaPago(formaPago);
         document.setSubtotal(subtotal);
         document.setDiscountTotal(discount);
         document.setTaxTransferred(taxTransferred);

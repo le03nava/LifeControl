@@ -16,11 +16,13 @@ import com.lifecontrol.api.fiscal.exception.FiscalStampProviderTransportExceptio
 import com.lifecontrol.api.support.AbstractPostgresIntegrationTest;
 import com.lifecontrol.api.support.TenantFixtures;
 import java.net.SocketTimeoutException;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -111,6 +113,20 @@ class FiscalProviderFailureLeavesNoRowIntegrationTest extends AbstractPostgresIn
 
     private FiscalDocumentSeed seed;
 
+    /**
+     * The container's own login, held <b>once</b> for the JVM, which is where an append-only row is removed from.
+     *
+     * <p>{@code FiscalDocumentSeed} pays for the sale it completes, because a document states the form the money
+     * arrived by since {@code odd/tasks/cfdi-payment-form.md}; {@code V83} makes {@code sale_payment} append-only in
+     * the same two halves as the document, and {@code fk_payment_order_same_company} is what refuses the
+     * {@code sales_orders} delete below while the row exists. {@code SET LOCAL session_replication_role = replica}
+     * suppresses that trigger and the referential checks for one transaction and dies at {@code COMMIT}, which is the
+     * mechanism {@code PublicTicketInvoicingHttpIntegrationTest} and {@code TenantFixtures.deleteBook} already use
+     * for the same problem — and it is held in a static field for the reason
+     * {@code AbstractPostgresIntegrationTest.containerSuperuserPool()} states.</p>
+     */
+    private static final DataSource CLEANUP = containerSuperuserPool();
+
     @BeforeEach
     void seedACompletedSaleWithItsRowsCommitted() {
         FiscalStampProviderTestConfiguration.PROVIDER.reset();
@@ -136,8 +152,10 @@ class FiscalProviderFailureLeavesNoRowIntegrationTest extends AbstractPostgresIn
                 return;
             }
             // The document tree cannot be deleted through this role and the case leaves none; the book and the
-            // fixture's own rows can, and the company cannot go before them.
+            // fixture's own rows can, and the company cannot go before them. The payment the seed writes is
+            // append-only for this role and pins the sale, so it is the one row removed on the container's login.
             TenantFixtures.deleteBook(company);
+            deleteThePaymentTheCaseCommitted(company);
             TenantFixtures.inTenant(
                     company, () -> deleteTheFixtureTree().forEach(statement -> jdbc.update(statement, company)));
         } finally {
@@ -196,6 +214,38 @@ class FiscalProviderFailureLeavesNoRowIntegrationTest extends AbstractPostgresIn
     private Map<String, Object> sale() {
         return TenantFixtures.inTenant(
                 seed.company(), () -> jdbc.queryForMap("SELECT * FROM sales_orders WHERE id = ?", seed.sale()));
+    }
+
+    /**
+     * The payment rows the seed committed, leaf-first, on the container's login with the append-only triggers and the
+     * referential checks suppressed for one transaction ({@link #CLEANUP}). The reason is in
+     * {@link #deleteTheCompanyItCreated()}.
+     */
+    private static void deleteThePaymentTheCaseCommitted(UUID companyId) {
+        try (var connection = CLEANUP.getConnection()) {
+            connection.setAutoCommit(false);
+            try {
+                try (var statement = connection.createStatement()) {
+                    statement.execute("SET LOCAL session_replication_role = replica");
+                }
+                for (var sql : List.of(
+                        "DELETE FROM sale_payment_void WHERE company_id = ?",
+                        "DELETE FROM sale_payment WHERE company_id = ?")) {
+                    try (var prepared = connection.prepareStatement(sql)) {
+                        prepared.setObject(1, companyId);
+                        prepared.executeUpdate();
+                    }
+                }
+                connection.commit();
+            } catch (SQLException failed) {
+                connection.rollback();
+                throw new IllegalStateException("could not delete the payments of company " + companyId, failed);
+            } finally {
+                connection.setAutoCommit(true);
+            }
+        } catch (SQLException failed) {
+            throw new IllegalStateException("could not reach the container to delete the payments", failed);
+        }
     }
 
     /**

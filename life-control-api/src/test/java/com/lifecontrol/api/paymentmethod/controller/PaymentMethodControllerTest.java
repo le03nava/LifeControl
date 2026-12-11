@@ -1,8 +1,10 @@
 package com.lifecontrol.api.paymentmethod.controller;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -22,6 +24,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -56,7 +59,14 @@ class PaymentMethodControllerTest {
 
         testPaymentMethodId = UUID.randomUUID();
         testPaymentMethodResponse = new PaymentMethodResponse(
-                testPaymentMethodId, "Efectivo", "EFECTIVO", true, false, LocalDateTime.now(), LocalDateTime.now());
+                testPaymentMethodId,
+                "Efectivo",
+                "EFECTIVO",
+                true,
+                false,
+                LocalDateTime.now(),
+                LocalDateTime.now(),
+                null);
     }
 
     @Nested
@@ -117,7 +127,7 @@ class PaymentMethodControllerTest {
         @Test
         @DisplayName("should return 201 when created successfully")
         void createPaymentMethod_Returns201() throws Exception {
-            var request = new PaymentMethodRequest("Efectivo", "EFECTIVO", true, false);
+            var request = new PaymentMethodRequest("Efectivo", "EFECTIVO", true, false, null);
             when(paymentMethodService.createPaymentMethod(any(PaymentMethodRequest.class)))
                     .thenReturn(testPaymentMethodResponse);
 
@@ -131,7 +141,7 @@ class PaymentMethodControllerTest {
         @Test
         @DisplayName("should return 400 when request body is invalid")
         void createPaymentMethod_InvalidBody_Returns400() throws Exception {
-            var invalidRequest = new PaymentMethodRequest("", "", true, false);
+            var invalidRequest = new PaymentMethodRequest("", "", true, false, null);
 
             mockMvc.perform(post("/api/payment-methods")
                             .contentType(MediaType.APPLICATION_JSON)
@@ -140,9 +150,66 @@ class PaymentMethodControllerTest {
         }
 
         @Test
+        @DisplayName("S1: the code travels in the request and answers in the response, so the ABM can state what a "
+                + "sale paid with this method stamps")
+        void createPaymentMethod_CarriesThePaymentFormCode() throws Exception {
+            var request = new PaymentMethodRequest("Efectivo", "EFECTIVO", true, true, "01");
+            var response = new PaymentMethodResponse(
+                    testPaymentMethodId,
+                    "Efectivo",
+                    "EFECTIVO",
+                    true,
+                    true,
+                    LocalDateTime.now(),
+                    LocalDateTime.now(),
+                    "01");
+            when(paymentMethodService.createPaymentMethod(any(PaymentMethodRequest.class)))
+                    .thenReturn(response);
+
+            mockMvc.perform(post("/api/payment-methods")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request)))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.satPaymentFormCode").value("01"));
+        }
+
+        @Test
+        @DisplayName("S1: a code that is not exactly two digits is refused with 400 by Bean Validation, so a value "
+                + "of the wrong shape never reaches the column")
+        void createPaymentMethod_NonTwoDigitCode_Returns400() throws Exception {
+            var request = new PaymentMethodRequest("Efectivo", "EFECTIVO", true, true, "1");
+
+            mockMvc.perform(post("/api/payment-methods")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request)))
+                    .andExpect(status().isBadRequest());
+        }
+
+        @Test
+        @DisplayName("S1/D4: a blank code is normalized to null instead of being refused, because clearing the code "
+                + "is how a method stops being invoiceable on purpose")
+        void createPaymentMethod_ABlankCodeIsNormalizedToNull() throws Exception {
+            when(paymentMethodService.createPaymentMethod(any(PaymentMethodRequest.class)))
+                    .thenReturn(testPaymentMethodResponse);
+
+            mockMvc.perform(post("/api/payment-methods")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"paymentMethodName\":\"Efectivo\",\"paymentMethodShortName\":\"EFECTIVO\","
+                                    + "\"enabled\":true,\"isCash\":true,\"satPaymentFormCode\":\"  \"}"))
+                    .andExpect(status().isCreated());
+
+            var stated = ArgumentCaptor.forClass(PaymentMethodRequest.class);
+            verify(paymentMethodService).createPaymentMethod(stated.capture());
+            assertThat(stated.getValue().satPaymentFormCode())
+                    .as("a 400 here would leave the operator no way to unset a code, and an empty string would "
+                            + "serialize as FormaPago=\"\", which the authority reads as a stated value")
+                    .isNull();
+        }
+
+        @Test
         @DisplayName("should return 409 when name already exists")
         void createPaymentMethod_DuplicateName_Returns409() throws Exception {
-            var request = new PaymentMethodRequest("Efectivo", "EFECTIVO", true, false);
+            var request = new PaymentMethodRequest("Efectivo", "EFECTIVO", true, false, null);
             when(paymentMethodService.createPaymentMethod(any(PaymentMethodRequest.class)))
                     .thenThrow(new DuplicatePaymentMethodException("Efectivo"));
 
@@ -160,7 +227,7 @@ class PaymentMethodControllerTest {
         @Test
         @DisplayName("should return 200 when updated successfully")
         void updatePaymentMethod_Returns200() throws Exception {
-            var request = new PaymentMethodRequest("Transferencia", "TRANSFERENCIA", true, false);
+            var request = new PaymentMethodRequest("Transferencia", "TRANSFERENCIA", true, false, null);
             var updatedResponse = new PaymentMethodResponse(
                     testPaymentMethodId,
                     "Transferencia",
@@ -168,7 +235,8 @@ class PaymentMethodControllerTest {
                     true,
                     false,
                     LocalDateTime.now(),
-                    LocalDateTime.now());
+                    LocalDateTime.now(),
+                    null);
             when(paymentMethodService.updatePaymentMethod(eq(testPaymentMethodId), any(PaymentMethodRequest.class)))
                     .thenReturn(updatedResponse);
 
@@ -182,7 +250,7 @@ class PaymentMethodControllerTest {
         @Test
         @DisplayName("should return 404 when payment method not found")
         void updatePaymentMethod_NotFound_Returns404() throws Exception {
-            var request = new PaymentMethodRequest("Efectivo", "EFECTIVO", true, false);
+            var request = new PaymentMethodRequest("Efectivo", "EFECTIVO", true, false, null);
             when(paymentMethodService.updatePaymentMethod(eq(testPaymentMethodId), any(PaymentMethodRequest.class)))
                     .thenThrow(new PaymentMethodNotFoundException(testPaymentMethodId));
 
@@ -195,7 +263,7 @@ class PaymentMethodControllerTest {
         @Test
         @DisplayName("should return 409 when name conflicts with another payment method")
         void updatePaymentMethod_DuplicateName_Returns409() throws Exception {
-            var request = new PaymentMethodRequest("Transferencia", "TRANSFERENCIA", true, false);
+            var request = new PaymentMethodRequest("Transferencia", "TRANSFERENCIA", true, false, null);
             when(paymentMethodService.updatePaymentMethod(eq(testPaymentMethodId), any(PaymentMethodRequest.class)))
                     .thenThrow(new DuplicatePaymentMethodException("Transferencia"));
 
@@ -256,7 +324,8 @@ class PaymentMethodControllerTest {
                     false,
                     false,
                     LocalDateTime.now(),
-                    LocalDateTime.now());
+                    LocalDateTime.now(),
+                    null);
             when(paymentMethodService.setPaymentMethodEnabled(eq(testPaymentMethodId), eq(false)))
                     .thenReturn(disabledResponse);
 

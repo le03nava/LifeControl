@@ -91,8 +91,8 @@ build-api|life-control-api/build.gradle'
 
 # label|distributionUrl — the wrapper each module downloads. Both modules state the same line since
 # #894; the case at the end of this file is what makes that a rule instead of an observation.
-FROZEN_WRAPPERS='wrapper-api|https://services.gradle.org/distributions/gradle-9.9.2-bin.zip
-wrapper-gateway|https://services.gradle.org/distributions/gradle-9.9.2-bin.zip'
+FROZEN_WRAPPERS='wrapper-api|https://services.gradle.org/distributions/gradle-9.9.3-bin.zip
+wrapper-gateway|https://services.gradle.org/distributions/gradle-9.9.3-bin.zip'
 
 # plugin id|version — every `[plugins]` entry of the shared catalog, resolved through its
 # `version.ref`. One table, not one per module: both builds read the same file, which is the point
@@ -101,7 +101,15 @@ FROZEN_PLUGINS='org.springframework.boot|4.2.0
 io.spring.dependency-management|1.1.7
 org.asciidoctor.jvm.convert|4.0.5
 com.diffplug.spotless|8.12.0
-com.github.spotbugs|6.5.13'
+com.github.spotbugs|6.5.15'
+
+# repository-relative path — a wrapper that is deliberately NOT frozen. `life-control-app-android` is
+# its own build with its own version catalog, and no gate in this repository reads its wrapper at all
+# (`odd/tasks/android-ci.md`, and `S6` of `odd/tasks/dependabot-batch-gradle-pins.md`): freezing it
+# would decide a version nobody has decided. Naming it here is what turns the third wrapper from an
+# invisible fact into a declared exception — a fourth one, or this one disappearing, fails this suite
+# until someone says which of the two it is.
+DEFERRED_WRAPPERS='life-control-app-android/gradle/wrapper/gradle-wrapper.properties'
 
 # The Gradle core plugins. They are shipped inside the distribution the wrapper downloads, so they
 # cannot declare a version; a versionless `id` of any OTHER plugin is a finding.
@@ -635,6 +643,38 @@ for label in build-gateway build-api; do
 		fail "$label declares no plugin the reader can see, so the plugins block was never read"
 	fi
 done
+
+# ------------------------------------------
+# 5. Every wrapper on the tree is either frozen or a declared deferred exception.
+# ------------------------------------------
+echo "== every wrapper on the tree is accounted for =="
+# The two cases above prove the frozen wrappers say what the table says. They cannot see a wrapper
+# the table never heard of, and a wrapper outside the table is invisible to every gate here. The
+# enumeration is what makes the inventory the rule: it is derived from the tree, not from a list.
+FOUND_WRAPPERS="$(find "$REPO_ROOT" -name gradle-wrapper.properties -not -path '*/.git/*' \
+	-not -path '*/node_modules/*' -not -path '*/build/*' -not -path '*/.gradle/*' \
+	| sed "s|^$REPO_ROOT/||" | sort)"
+while IFS= read -r found; do
+	[ -n "$found" ] || continue
+	if printf '%s\n' "$FROZEN_FILES" | awk -F'|' -v p="$found" '$2 == p { hit = 1 } END { exit !hit }'; then
+		pass "wrapper $found is frozen"
+		continue
+	fi
+	if printf '%s\n' "$DEFERRED_WRAPPERS" | grep -Fxq -- "$found"; then
+		pass "wrapper $found is a declared deferred exception, not a frozen one"
+		continue
+	fi
+	fail "wrapper $found is on the tree but is neither frozen in FROZEN_WRAPPERS nor declared deferred"
+done <<<"$FOUND_WRAPPERS"
+
+# An enumeration that read nothing would report green over an empty set: the count is the cheap
+# proof that the reader opened the tree at all. Three is the floor, not the answer.
+WRAPPER_COUNT="$(printf '%s\n' "$FOUND_WRAPPERS" | sed '/^$/d' | wc -l | tr -d ' ')"
+if [ "${WRAPPER_COUNT:-0}" -ge 3 ]; then
+	pass "the wrapper enumeration read $WRAPPER_COUNT file(s)"
+else
+	fail "the wrapper enumeration read only ${WRAPPER_COUNT:-0} file(s), so it is not reading the tree"
+fi
 
 printf 'NOTE: the wrapper is frozen at %s for both modules and every plugin version is frozen in %s; a bump is a one-line diff in one of those two places, and this suite is what makes it a reviewed one\n' \
 	"$MEASURED_WRAPPER_API" "$(frozen_path "$CATALOG_LABEL")"

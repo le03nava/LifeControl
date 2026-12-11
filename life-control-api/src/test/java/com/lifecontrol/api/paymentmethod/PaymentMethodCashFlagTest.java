@@ -53,7 +53,7 @@ class PaymentMethodCashFlagTest {
         when(repository.existsByPaymentMethodNameIgnoreCase("Efectivo")).thenReturn(false);
         when(repository.save(any(PaymentMethod.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        var response = service.createPaymentMethod(new PaymentMethodRequest("Efectivo", "EFECTIVO", true, true));
+        var response = service.createPaymentMethod(new PaymentMethodRequest("Efectivo", "EFECTIVO", true, true, null));
 
         assertThat(response.isCash())
                 .as("a method created after the deploy declares its own cash-ness; without this the backfill "
@@ -92,11 +92,11 @@ class PaymentMethodCashFlagTest {
 
         // The rename keeps the flag: the request states it, and the service copies what the request states.
         var kept = service.updatePaymentMethod(
-                METHOD_ID, new PaymentMethodRequest("Efectivo en caja", "EFECTIVO", true, true));
+                METHOD_ID, new PaymentMethodRequest("Efectivo en caja", "EFECTIVO", true, true, null));
         assertThat(kept.isCash()).isTrue();
 
         var retired = service.updatePaymentMethod(
-                METHOD_ID, new PaymentMethodRequest("Efectivo en caja", "EFECTIVO", true, false));
+                METHOD_ID, new PaymentMethodRequest("Efectivo en caja", "EFECTIVO", true, false, null));
         assertThat(retired.isCash())
                 .as("an edit is a whole-method replacement: what it says about cash is what the row keeps")
                 .isFalse();
@@ -108,8 +108,8 @@ class PaymentMethodCashFlagTest {
         when(repository.existsByPaymentMethodNameIgnoreCase("Transferencia")).thenReturn(false);
         when(repository.save(any(PaymentMethod.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        var response =
-                service.createPaymentMethod(new PaymentMethodRequest("Transferencia", "TRANSFERENCIA", true, null));
+        var response = service.createPaymentMethod(
+                new PaymentMethodRequest("Transferencia", "TRANSFERENCIA", true, null, null));
 
         assertThat(response.isCash())
                 .as("the compact constructor defaults to the column's own default (V83: is_cash NOT NULL "

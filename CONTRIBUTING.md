@@ -157,7 +157,7 @@ same convention under `## Registros ODD`.
 
 ## 6. Gates CI runs
 
-Five workflows run from `.github/workflows/`. Each job's `name:` is quoted verbatim because the
+Six workflows run from `.github/workflows/`. Each job's `name:` is quoted verbatim because the
 branch-protection runbook below names required checks by exactly those strings.
 
 | Workflow | Runs on | Job `name:` |
@@ -166,14 +166,17 @@ branch-protection runbook below names required checks by exactly those strings.
 | `.github/workflows/api-ci.yml` | `life-control-api/**`, `.github/workflows/api-ci.yml` | `Static analysis`, `Test` |
 | `.github/workflows/gateway-ci.yml` | `api-gateway/**`, controllers under `life-control-api/**`, `.github/workflows/gateway-ci.yml` | `Check` |
 | `.github/workflows/angular-ci.yml` | `life-control-app-angular/**`, `.github/workflows/angular-ci.yml` | `Lint & Build`, `Unit tests`, `Coverage` |
+| `.github/workflows/android-ci.yml` | `life-control-app-android/**`, `.github/workflows/android-ci.yml` | `Build` |
 | `.github/workflows/docker-build-integrity.yml` | `docker/**`, the two `Dockerfile`s and `build.gradle`s, `.github/workflows/docker-build-integrity.yml` | `Shell & Artifact Integrity` |
 
 The label guard's self-tests run the offline suites in `.github/scripts/tests/`, and its `ShellCheck`
 step lints every shell file that runs in CI or in a clone — `.github/scripts/**`, `.githooks/*` and
 `k8s/**`; `docker/scripts/**` is linted by `Shell & Artifact Integrity`. The roots that must be covered
 are frozen in `.github/scripts/tests/workflow-pins.test.sh`, so a glob that stops naming one fails a
-suite instead of leaving its files unlinted and green. The four component workflows run their component's
-lint, build and test gate; the exact commands are in `AGENTS.md` under `## Development Commands` and
+suite instead of leaving its files unlinted and green. The five component workflows run their component's
+lint, build and test gate; `android-ci.yml` runs no test task on purpose, because the Android module
+has no test source set yet and an empty one would be a green line asserting nothing. The exact
+commands are in `AGENTS.md` under `## Development Commands` and
 in the `Dispatch` table of `.agents/skills/project-conventions/references/index.md`. Each component
 workflow filters both `push` and `pull_request` by the same `paths:` block, so a merge to `main`
 runs a component's gate only when the merged paths match it, and `pr-label-guard.yml` carries no
@@ -230,9 +233,10 @@ Two consequences cost a delivery attempt each to discover, and both follow from 
 | Allow rebasing | off | A rebase does the same. |
 | Automatically delete head branches (`delete_branch_on_merge`) | off while any chain is open | Deleting the base branch of an open pull request closes it with no retarget (`.agents/skills/project-conventions/references/pr-chains.md`). |
 
-**Why the four component checks are not required.** `.github/workflows/api-ci.yml` (`Static analysis`,
+**Why the five component checks are not required.** `.github/workflows/api-ci.yml` (`Static analysis`,
 `Test`), `.github/workflows/gateway-ci.yml` (`Check`),
-`.github/workflows/angular-ci.yml` (`Lint & Build`, `Unit tests`, `Coverage`) and
+`.github/workflows/angular-ci.yml` (`Lint & Build`, `Unit tests`, `Coverage`),
+`.github/workflows/android-ci.yml` (`Build`) and
 `.github/workflows/docker-build-integrity.yml` (`Shell & Artifact Integrity`) filter by
 `paths:` under `pull_request`, so each check context reports only when a matching path changed. A
 required check that never reports stays *Pending* and blocks the pull request, so requiring a
@@ -240,7 +244,8 @@ path-filtered job would block every pull request that does not touch its compone
 markdown-only change would never merge. They still run when their paths match and on `push` to
 `main`. After the split, no two component workflows report a job with the same `name:` — `Static
 analysis` and `Test` for `api-ci.yml`, `Check` for `gateway-ci.yml`, `Lint & Build`, `Unit tests`
-and `Coverage` for `angular-ci.yml`, `Shell & Artifact Integrity` for `docker-build-integrity.yml`
+and `Coverage` for `angular-ci.yml`, `Build` for `android-ci.yml`, `Shell & Artifact Integrity` for
+`docker-build-integrity.yml`
 — and none of them is in the required set as long as the path filters stand.
 
 **A workflow change is not retroactive.** A check runs the workflow file from the tree of *that*

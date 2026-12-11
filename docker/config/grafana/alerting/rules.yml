@@ -23,9 +23,11 @@
 # and then every evaluation fails loudly:
 #     level=error msg="Failed to evaluate rule" error="failed to build query 'A': data source not found"
 # with the rule's health reading `error` and its lastError carrying that message. It never evaluates
-# against nothing in silence. The remedy on such a host is to refresh the volume copy: `rm
-# $VOLUMES_ROOT/grafana/config/datasources.yml` and re-run `setup-env.sh`, or copy
-# docker/config/grafana/datasources.yml over it by hand.
+# against nothing in silence. The remedy on such a host is NOT to copy this file over the volume copy:
+# a datasource's `uid` cannot be changed in place, and then Grafana refuses to start (measured:
+# `Datasource provisioning error: data source not found`, then a crash loop). The rows have to be
+# recreated once -- the steps, and why replacing the file is not one of them, are in the header of
+# docker/config/grafana/datasources.yml.
 #
 # `noDataState: OK` is deliberate: a job with no traffic has no ratio, and "no traffic" is not
 # "1% of traffic failed". The numerator carries the dashboards' `or ... * 0` fallback so a job with
@@ -112,13 +114,24 @@ groups:
         # D4: above 1% for 5 minutes.
         for: 5m
         annotations:
-          summary: Server error ratio above {{ $value | humanizePercentage }} on job {{ $labels.job }}
+          # Grafana expands the rule's own annotations for the `DatasourceError` alert it raises when
+          # this rule *cannot* be evaluated, and that notification carries no `job` label and no value.
+          # Measured with the bare form: `Error in expanding template ... template: __alert_Server
+          # error ratio above 1%...` and a mail that read `[no value]` where the reason belongs -- the
+          # one alert an operator most needs described was the one the template could not describe.
+          # The guard names the failed evaluation instead, and leaves the measured alert unchanged.
+          summary: >-
+            {{ with $labels.job }}Server error ratio above {{ $value | humanizePercentage }} on job
+            {{ . }}{{ else }}This rule failed to evaluate, so no ratio was measured{{ end }}
           description: >-
-            More than 1% of the requests that job {{ $labels.job }} served in the last 5 minutes
-            failed with a 5xx, sustained for 5 minutes. These thresholds are starting numbers chosen
-            from convention, not an SLO: adjust them against how the service actually behaves
-            instead of treating this mail as a contract. The same ratio is drawn by the
-            "LifeControl - Service health" dashboard, first panel.
+            {{ with $labels.job }}More than 1% of the requests that job {{ . }} served in the last 5
+            minutes failed with a 5xx, sustained for 5 minutes. These thresholds are starting numbers
+            chosen from convention, not an SLO: adjust them against how the service actually behaves
+            instead of treating this mail as a contract. The same ratio is drawn by the "LifeControl -
+            Service health" dashboard, first panel.{{ else }}The query could not be built, or
+            Prometheus is unreachable, so this rule measured nothing: this notification names the
+            failed evaluation instead of a threshold nobody crossed. Fix the datasource uid or the
+            scrape target before trusting this rule again.{{ end }}
         labels:
           severity: warning
         isPaused: false

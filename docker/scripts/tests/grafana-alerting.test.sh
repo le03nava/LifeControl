@@ -717,5 +717,38 @@ else
 	fail "python3 is required to parse the dashboards; it is assumed by this repository's docker scripts"
 fi
 
+# ------------------------------------------
+# 9. The annotations survive an alert that measured nothing. Grafana expands them for the
+#    `DatasourceError` it raises when the rule cannot be evaluated, and that notification has no
+#    `job` label and no value -- a bare `$labels.job` or `$value | humanizePercentage` fails to
+#    expand, and the mail that arrives is the one an operator most needs described.
+# ------------------------------------------
+if [ -f "$RULES" ]; then
+	annotations="$(sed -n '/^        annotations:/,/^        labels:/p' "$RULES")"
+	if [ -n "$annotations" ]; then
+		pass "rules: the annotations block is readable"
+	else
+		fail "rules: no annotations block found in $RULES"
+	fi
+
+	if printf '%s\n' "$annotations" | grep -qE '\{\{[[:space:]]*with[[:space:]]+\$labels\.job[[:space:]]*\}\}'; then
+		pass "rules: the annotations guard the job label with 'with', so an alert with no labels can still render"
+	else
+		fail "rules: the annotations do not guard the job label -- a DatasourceError carries no job, Grafana fails to expand the template, and the mail reads '[no value]' where the reason belongs"
+	fi
+
+	if printf '%s\n' "$annotations" | grep -qE '\{\{[[:space:]]*else[[:space:]]*\}\}'; then
+		pass "rules: the guarded annotations say something in their else branch instead of rendering an empty sentence"
+	else
+		fail "rules: the guarded annotations have no else branch, so an alert with no job would describe nothing"
+	fi
+
+	if printf '%s\n' "$annotations" | grep -q 'humanizePercentage'; then
+		pass "rules: a measured alert still reads its ratio through humanizePercentage"
+	else
+		fail "rules: the value is no longer rendered by humanizePercentage; a measured alert would print a raw float"
+	fi
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]
