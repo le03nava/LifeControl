@@ -775,6 +775,12 @@ services:
       - KEYCLOAK_URI=${KEYCLOAK_INTERNAL_URI:-http://keycloak:8080/realms/life-control-realm}
       - KEYCLOAK_ISSUER_URI=${KEYCLOAK_ISSUER_URI:-http://localhost:8181/realms/life-control-realm}
       - WEB_APP_URL=${WEB_APP_URL:-http://localhost:4200}
+      # The public origin a printed ticket's QR opens (issue #1115). The default is deliberately EMPTY and
+      # not an origin: a blank base URL is the deployment's stated choice to print tickets without the claim
+      # block, and the endpoint answers 404 for it. Without this line the key could not reach the process at
+      # all -- the environment of this service is this explicit list, not an env_file -- so the choice was
+      # unreachable and every stack, configured or not, answered 404 (odd/tasks/ticket-public-base-url-wiring.md).
+      - TICKET_PUBLIC_BASE_URL=${TICKET_PUBLIC_BASE_URL:-}
       # Access-provisioning worker: OFF in every environment by default. It mutates another
       # system with nobody watching, so switching it on is an explicit per-environment
       # operator decision made here, without rebuilding an image.
