@@ -50,14 +50,17 @@ class FiscalCadenaOriginalTest {
      * The {@code cadena original} the committed stylesheet answers for {@link #UNSIGNED}.
      *
      * <p>Produced once by this tree's own transform, and kept as a literal from then on. See the class javadoc
-     * for what it does and does not prove. Two of its fields are worth reading: the third concept's description
+     * for what it does and does not prove. Three of its fields are worth reading: the third concept's description
      * travels as {@code A & B <c>} and not as XML entities, because the authority's stylesheet declares a
-     * {@code text} output — the chain is a string, and escaping it twice would sign something else; and the
-     * exempt concept states its factor and neither a rate nor an amount ({@code …|002|Exento|}), which is the
-     * branch {@code L12}(f) separates from a rate of zero.</p>
+     * {@code text} output — the chain is a string, and escaping it twice would sign something else; the exempt
+     * concept states its factor and neither a rate nor an amount ({@code …|002|Exento|}), which is the branch
+     * {@code L12}(f) separates from a rate of zero; and {@code 01} is the first field after the instant, because
+     * the stylesheet selects {@code ./@FormaPago} right after {@code ./@Fecha}
+     * ({@code cadenaoriginal_4_0/cadenaoriginal_4_0.xslt:65}), which is where the {@code c_FormaPago} the payment
+     * method declares lands in the string ({@code S2} of {@code odd/tasks/cfdi-payment-form.md}).</p>
      */
     private static final String GOLDEN_CADENA_ORIGINAL =
-            "||4.0|2026-11-15T10:15:30|30001000000400002434|351.50|11.50|MXN|394.40|I|01|PUE|01000|AAA010101AAA|LifeControl Fixture|601|BBB010101BBB|Receptor Fixture|64000|612|G03|01010101|2.000000|H87|Concepto gravado|100.000000|200.000000|10.000000|02|200.000000|002|Tasa|0.160000|30.400000|01010101|3.000000|H87|Concepto exento|50.500000|151.500000|1.500000|02|151.500000|002|Exento|01010101|1.000000|H87|A & B <c>|0.000000|0.000000|01|200.000000|002|Tasa|0.160000|30.400000|30.40||";
+            "||4.0|2026-11-15T10:15:30|01|30001000000400002434|351.50|11.50|MXN|394.40|I|01|PUE|01000|AAA010101AAA|LifeControl Fixture|601|BBB010101BBB|Receptor Fixture|64000|612|G03|01010101|2.000000|H87|Concepto gravado|100.000000|200.000000|10.000000|02|200.000000|002|Tasa|0.160000|30.400000|01010101|3.000000|H87|Concepto exento|50.500000|151.500000|1.500000|02|151.500000|002|Exento|01010101|1.000000|H87|A & B <c>|0.000000|0.000000|01|200.000000|002|Tasa|0.160000|30.400000|30.40||";
 
     /**
      * One fixed seal-less CFDI 4.0 — the shape the builder renders, minus its {@code Sello}.
@@ -65,11 +68,13 @@ class FiscalCadenaOriginalTest {
      * <p>It is a literal and not a row set on purpose: the subject here is the transform, whose input is a
      * string, so the vector has to be the string itself. Two concepts state the two tax branches the builder can
      * produce (a rate with its amount, an exempt one with neither), which makes the golden string a detector of
-     * both.</p>
+     * both. {@code FormaPago} is stated because the builder states it now that the payment method carries the code
+     * ({@code S2}): the vector is the shape the builder renders, and a document the tree can no longer produce
+     * would leave the field's position in the chain unproven.</p>
      */
     static final String UNSIGNED = """
             <?xml version="1.0" encoding="UTF-8"?>
-            <cfdi:Comprobante xmlns:cfdi="http://www.sat.gob.mx/cfd/4" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation=" http://www.sat.gob.mx/cfd/4 http://www.sat.gob.mx/sitio_internet/cfd/4/cfdv40.xsd" Version="4.0" Fecha="2026-11-15T10:15:30" MetodoPago="PUE" Moneda="MXN" TipoDeComprobante="I" Exportacion="01" LugarExpedicion="01000" SubTotal="351.50" Descuento="11.50" Total="394.40" NoCertificado="30001000000400002434" Certificado="MIIBc2VhbA==">
+            <cfdi:Comprobante xmlns:cfdi="http://www.sat.gob.mx/cfd/4" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation=" http://www.sat.gob.mx/cfd/4 http://www.sat.gob.mx/sitio_internet/cfd/4/cfdv40.xsd" Version="4.0" Fecha="2026-11-15T10:15:30" FormaPago="01" MetodoPago="PUE" Moneda="MXN" TipoDeComprobante="I" Exportacion="01" LugarExpedicion="01000" SubTotal="351.50" Descuento="11.50" Total="394.40" NoCertificado="30001000000400002434" Certificado="MIIBc2VhbA==">
               <cfdi:Emisor Rfc="AAA010101AAA" Nombre="LifeControl Fixture" RegimenFiscal="601"/>
               <cfdi:Receptor Rfc="BBB010101BBB" Nombre="Receptor Fixture" DomicilioFiscalReceptor="64000" RegimenFiscalReceptor="612" UsoCFDI="G03"/>
               <cfdi:Conceptos>
@@ -135,6 +140,10 @@ class FiscalCadenaOriginalTest {
         assertThat(fields)
                 .as("its fields are pipe-separated, so the delimiters are the count plus one")
                 .hasSizeGreaterThan(20);
+        assertThat(fields)
+                .as("the two leading empties are the opening '||', and then the fields arrive in the order the "
+                        + "stylesheet selects them: Version, Fecha, FormaPago")
+                .startsWith("", "", "4.0", "2026-11-15T10:15:30", "01");
         assertThat(fields).contains("MXN", "PUE", "601", "G03", "0.160000", "30.400000");
     }
 

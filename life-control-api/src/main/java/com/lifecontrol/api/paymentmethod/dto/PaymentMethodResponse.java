@@ -10,4 +10,10 @@ public record PaymentMethodResponse(
         Boolean enabled,
         Boolean isCash,
         LocalDateTime createdAt,
-        LocalDateTime updatedAt) {}
+        LocalDateTime updatedAt,
+        /**
+         * The authority's {@code c_FormaPago} code this method stamps ({@code S1} of
+         * {@code odd/tasks/cfdi-payment-form.md}), or {@code null} when the catalog row declares none — which is a
+         * state, not an error: a sale paid with such a method is refused by name at stamp time.
+         */
+        String satPaymentFormCode) {}
