@@ -117,13 +117,18 @@ class FiscalDocumentSnapshotWriterIntegrationTest extends AbstractPostgresIntegr
     /** The code the second method of the mixed-tender cases declares, which is what makes them two methods. */
     private static final String SECOND_PAYMENT_FORM_CODE = "04";
 
-    /** A receiver the tree has never stored, so "a row was created" is observable instead of assumed. */
-    private static final String INLINE_RFC = "INL020202AB3";
+    /**
+     * A receiver the tree has never stored, so "a row was created" is observable instead of assumed.
+     *
+     * <p>Thirteen characters on purpose: it is a persona física, and {@link #RECEIVER_REGIME} applies only to that
+     * type, so the inline profile is one the pair rule accepts.</p>
+     */
+    private static final String INLINE_RFC = "INLE020202AB3";
 
     private static final String INLINE_NAME = "V110 Inline Receiver SA de CV";
 
     /** A second stored customer of the same company, so "the sale's own customer wins" is observable. */
-    private static final String OTHER_RFC = "OTR030303CD4";
+    private static final String OTHER_RFC = "OTRE030303CD4";
 
     private static final String OTHER_NAME = "V110 Other Receiver SA de CV";
 

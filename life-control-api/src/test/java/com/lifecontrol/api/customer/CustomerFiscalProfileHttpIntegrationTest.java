@@ -49,7 +49,13 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
  * <p><b>Why the requests go through the real chain.</b> {@code /api/customers} names no company, so the tenant
  * a write runs under is decided by {@code TenantScopeFilter} from the caller's single {@code company_id}
  * claim. The tokens here carry it and the chain states the scope exactly as it does in delivery, so the cases
- * exercise the write path and not a fixture.</p>
+ * exercise the write path and not a fixture.</p> *
+ * <p><b>Why the pair has its own sections (S3 of {@code odd/tasks/fiscal-regimen-person-type.md}).</b> The
+ * vocabulary says which codes <b>exist</b>; the authority also requires that the code <b>applies</b> to the person
+ * type the RFC declares ({@code #CFDI40141}), and until this unit the tree validated only the first, so a
+ * mismatched profile saved and the PAC answered after a draft existed. The RFC is optional here, so the cases state
+ * it explicitly in both lengths — and the update cases state only the RFC, because the regime they have to be judged
+ * against is the stored one: that is the direction a service that only read the request would get wrong.</p>
  *
  * <p><b>Why the schema cases are raw SQL.</b> L8(b) and L8(d) put each closed vocabulary in two places — the
  * enum and a named {@code CHECK} — and the only failure worth preventing is the two drifting apart. So each
@@ -84,8 +90,18 @@ class CustomerFiscalProfileHttpIntegrationTest extends AbstractPostgresIntegrati
     /** The fiscal postal code a case states: five digits, and deliberately not {@code customers.zip_code}. */
     private static final String POSTAL_CODE = "06700";
 
-    /** A valid RFC — a persona moral's twelve characters — so the positive cases pin the stored value. */
-    private static final String RFC = "CFPF010101AB1";
+    /**
+     * A valid RFC — a persona moral's twelve characters — so the positive cases pin the stored value and the pair with
+     * {@link #GENERAL_REGIME} is a legal one.
+     */
+    private static final String RFC = "CFP010101AB1";
+
+    /**
+     * A thirteen-character RFC — a persona física's, which is the type {@link #PHYSICAL_ACTIVITIES_REGIME} applies
+     * to. The two lengths are the whole rule the pair is judged by, so both are stated constants and neither is
+     * derived at the call site.
+     */
+    private static final String PHYSICAL_RFC = "CFPF010101AB1";
 
     /** A code no version of either catalog carries, so the refusal is the vocabulary's and not a shape's. */
     private static final String UNKNOWN_CODE = "999";
@@ -334,7 +350,9 @@ class CustomerFiscalProfileHttpIntegrationTest extends AbstractPostgresIntegrati
                         .content(body(CUSTOMER_NAME + " SA", UNKNOWN_CODE, POSTAL_CODE, GASTOS_EN_GENERAL)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString(UNKNOWN_CODE)))
-                .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString(GENERAL_REGIME)));
+                .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString(GENERAL_REGIME)))
+                .andExpect(
+                        jsonPath("$.errors.regimenFiscal").value(containsString("is not in the SAT regime catalog")));
 
         assertNothingWasStored();
     }
@@ -354,7 +372,167 @@ class CustomerFiscalProfileHttpIntegrationTest extends AbstractPostgresIntegrati
     }
 
     // ──────────────────────────────────────
-    // 4. S2/L8(d): the rfc's shape is the tree's one validator
+    // 4. S3: the regime has to apply to the person type the rfc declares
+    // ──────────────────────────────────────
+
+    @Test
+    @DisplayName("a thirteen-character rfc with 601 is a 400 that names the field and the type, and stores nothing")
+    void aPhysicalRfcWithAGeneralRegimeIsRefused() throws Exception {
+        mockMvc.perform(post(BASE_URL)
+                        .with(token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(fullProfileBody(PHYSICAL_RFC, countryIdOfMexico())))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString(GENERAL_REGIME)))
+                .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString("persona física")))
+                .andExpect(jsonPath("$.errors.rfc").doesNotExist());
+
+        assertNothingWasStored();
+    }
+
+    @Test
+    @DisplayName(
+            "the same thirteen-character rfc with 612 is accepted, so what was refused is the pair and not the rfc")
+    void aPhysicalRfcWithAPhysicalRegimeIsAccepted() throws Exception {
+        mockMvc.perform(post(BASE_URL)
+                        .with(token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(
+                                CUSTOMER_NAME + " SA",
+                                PHYSICAL_ACTIVITIES_REGIME,
+                                POSTAL_CODE,
+                                GASTOS_EN_GENERAL,
+                                PHYSICAL_RFC,
+                                null,
+                                null,
+                                null)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.rfc").value(PHYSICAL_RFC))
+                .andExpect(jsonPath("$.regimenFiscal").value(PHYSICAL_ACTIVITIES_REGIME));
+    }
+
+    @Test
+    @DisplayName("a twelve-character rfc with 612 is a 400 that names the field and the type, and stores nothing")
+    void aMoralRfcWithAPhysicalRegimeIsRefused() throws Exception {
+        mockMvc.perform(post(BASE_URL)
+                        .with(token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(
+                                CUSTOMER_NAME + " SA",
+                                PHYSICAL_ACTIVITIES_REGIME,
+                                POSTAL_CODE,
+                                GASTOS_EN_GENERAL,
+                                RFC,
+                                null,
+                                null,
+                                null)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString(PHYSICAL_ACTIVITIES_REGIME)))
+                .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString("persona moral")))
+                .andExpect(jsonPath("$.errors.rfc").doesNotExist());
+
+        assertNothingWasStored();
+    }
+
+    @Test
+    @DisplayName("610 and 626 are accepted with either rfc, because they are the two that apply to both types")
+    void aRegimeThatAppliesToBothIsAcceptedForEitherType() throws Exception {
+        mockMvc.perform(post(BASE_URL)
+                        .with(token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(
+                                CUSTOMER_NAME + " SA",
+                                "610",
+                                POSTAL_CODE,
+                                GASTOS_EN_GENERAL,
+                                PHYSICAL_RFC,
+                                null,
+                                null,
+                                null)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.regimenFiscal").value("610"));
+
+        mockMvc.perform(post(BASE_URL)
+                        .with(token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(
+                                CUSTOMER_NAME + " SA", "626", POSTAL_CODE, GASTOS_EN_GENERAL, RFC, null, null, null)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.regimenFiscal").value("626"));
+    }
+
+    @Test
+    @DisplayName("a profile with no rfc keeps saving: the pair is only judged when both facts are stated")
+    void aProfileWithoutAnRfcKeepsSaving() throws Exception {
+        mockMvc.perform(post(BASE_URL)
+                        .with(token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(fullProfileBody(null, countryIdOfMexico())))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.rfc").value(nullValue()))
+                .andExpect(jsonPath("$.regimenFiscal").value(GENERAL_REGIME));
+    }
+
+    // ──────────────────────────────────────
+    // 5. S3: the pair is judged on the state the update leaves behind, not on the field it states
+    // ──────────────────────────────────────
+
+    @Test
+    @DisplayName("an update that states only the rfc is judged against the stored regime, and refused naming it")
+    void anUpdateThatStatesOnlyTheRfcIsJudgedAgainstTheStoredRegime() throws Exception {
+        var countryId = countryIdOfMexico();
+        var created = mockMvc.perform(post(BASE_URL)
+                        .with(token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(fullProfileBody(PHYSICAL_RFC, PHYSICAL_ACTIVITIES_REGIME, countryId)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        var id = readId(created.getResponse().getContentAsString());
+
+        mockMvc.perform(put(BASE_URL + "/" + id)
+                        .with(token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(null, null, null, null, RFC, null, null, null)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString(PHYSICAL_ACTIVITIES_REGIME)))
+                .andExpect(jsonPath("$.errors.regimenFiscal").value(containsString("persona moral")));
+
+        assertThat(storedProfile())
+                .as("the refusal happened before the write, so the row still holds the rfc and the regime it held: "
+                        + "the effective pair is the one the update would have left, and it was refused")
+                .isEqualTo(CUSTOMER_NAME + " SA|" + PHYSICAL_ACTIVITIES_REGIME + "|Av. Reforma 1|" + POSTAL_CODE
+                        + "|Ciudad de México|" + countryId + "|" + GASTOS_EN_GENERAL);
+    }
+
+    @Test
+    @DisplayName("an update that states only an rfc of the stored regime's type is accepted and keeps that regime")
+    void anUpdateThatStatesOnlyACompatibleRfcKeepsTheStoredRegime() throws Exception {
+        var countryId = countryIdOfMexico();
+        var created = mockMvc.perform(post(BASE_URL)
+                        .with(token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(fullProfileBody(PHYSICAL_RFC, PHYSICAL_ACTIVITIES_REGIME, countryId)))
+                .andExpect(status().isCreated())
+                .andReturn();
+        var id = readId(created.getResponse().getContentAsString());
+
+        mockMvc.perform(put(BASE_URL + "/" + id)
+                        .with(token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(null, null, null, null, PHYSICAL_RFC, null, null, null)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rfc").value(PHYSICAL_RFC))
+                .andExpect(jsonPath("$.regimenFiscal").value(PHYSICAL_ACTIVITIES_REGIME));
+
+        assertThat(storedProfile())
+                .as("the stored regime is the one the stated rfc's type can hold, so the pair the update leaves is "
+                        + "legal and nothing is refused")
+                .isEqualTo(CUSTOMER_NAME + " SA|" + PHYSICAL_ACTIVITIES_REGIME + "|Av. Reforma 1|" + POSTAL_CODE
+                        + "|Ciudad de México|" + countryId + "|" + GASTOS_EN_GENERAL);
+    }
+
+    // ──────────────────────────────────────
+    // 6. S2/L8(d): the rfc's shape is the tree's one validator
     // ──────────────────────────────────────
 
     @Test
@@ -371,7 +549,7 @@ class CustomerFiscalProfileHttpIntegrationTest extends AbstractPostgresIntegrati
     }
 
     // ──────────────────────────────────────
-    // 5. an update cannot silently clear a declared profile
+    // 7. an update cannot silently clear a declared profile
     // ──────────────────────────────────────
 
     @Test
@@ -419,9 +597,17 @@ class CustomerFiscalProfileHttpIntegrationTest extends AbstractPostgresIntegrati
                         .with(token())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body(
-                                CUSTOMER_NAME + " SA DE CV", PHYSICAL_ACTIVITIES_REGIME, "64000", EQUIPO_DE_COMPUTO)))
+                                CUSTOMER_NAME + " SA DE CV",
+                                PHYSICAL_ACTIVITIES_REGIME,
+                                "64000",
+                                EQUIPO_DE_COMPUTO,
+                                PHYSICAL_RFC,
+                                null,
+                                null,
+                                null)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.legalName").value(CUSTOMER_NAME + " SA DE CV"))
+                .andExpect(jsonPath("$.rfc").value(PHYSICAL_RFC))
                 .andExpect(jsonPath("$.regimenFiscal").value(PHYSICAL_ACTIVITIES_REGIME))
                 .andExpect(jsonPath("$.fiscalZipCode").value("64000"))
                 .andExpect(jsonPath("$.defaultUsoCfdi").value(EQUIPO_DE_COMPUTO));
@@ -459,7 +645,7 @@ class CustomerFiscalProfileHttpIntegrationTest extends AbstractPostgresIntegrati
     }
 
     // ──────────────────────────────────────
-    // 6. the CHECKs, pinned by raw SQL: a schema rule only the API enforces is half a rule
+    // 8. the CHECKs, pinned by raw SQL: a schema rule only the API enforces is half a rule
     // ──────────────────────────────────────
 
     @Test
@@ -605,9 +791,17 @@ class CustomerFiscalProfileHttpIntegrationTest extends AbstractPostgresIntegrati
     }
 
     private String fullProfileBody(String rfc, UUID countryId) {
+        return fullProfileBody(rfc, GENERAL_REGIME, countryId);
+    }
+
+    /**
+     * The same statement with the regime named, so a case pairs an rfc with a code other than the one every positive
+     * case states — the pair is what S3 judges, so both halves have to be statable.
+     */
+    private String fullProfileBody(String rfc, String regimenFiscal, UUID countryId) {
         return body(
                 CUSTOMER_NAME + " SA",
-                GENERAL_REGIME,
+                regimenFiscal,
                 POSTAL_CODE,
                 GASTOS_EN_GENERAL,
                 rfc,

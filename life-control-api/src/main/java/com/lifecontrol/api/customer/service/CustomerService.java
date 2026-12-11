@@ -8,6 +8,7 @@ import com.lifecontrol.api.customer.exception.InvalidReceiverRegimenFiscalExcept
 import com.lifecontrol.api.customer.exception.InvalidReceiverUsoCfdiException;
 import com.lifecontrol.api.customer.model.Customer;
 import com.lifecontrol.api.customer.repository.CustomerRepository;
+import com.lifecontrol.api.fiscal.model.PersonaFiscal;
 import com.lifecontrol.api.fiscal.model.RegimenFiscal;
 import com.lifecontrol.api.fiscal.model.UsoCfdi;
 import java.util.Optional;
@@ -99,6 +100,12 @@ public class CustomerService {
 
         logger.info("Creating customer: name={}, salesChannel={}", request.name(), request.salesChannel());
 
+        // The two fiscal vocabularies are resolved before the row is built, and so is the pair they form: an unknown
+        // code and a regime that does not apply to the person type the rfc declares are both 400s that name the
+        // field, and neither may reach the row (S3).
+        var regimenFiscal = resolveRegimenFiscal(request.regimenFiscal());
+        requireRegimeAppliesTo(request.rfc(), regimenFiscal);
+
         var customer = Customer.builder()
                 // Stamped from the operation's scope and never from the request: a body that could name its
                 // own company would let one caller write a row into another tenant.
@@ -112,7 +119,7 @@ public class CustomerService {
                 // The profile is copied whole on a create: the boundary already refused every partial shape, so
                 // what arrives here is either all four facts or none of them plus at most the optional half.
                 .legalName(request.legalName())
-                .regimenFiscal(resolveRegimenFiscal(request.regimenFiscal()))
+                .regimenFiscal(regimenFiscal)
                 .fiscalStreet(request.fiscalStreet())
                 .fiscalZipCode(request.fiscalZipCode())
                 .fiscalState(request.fiscalState())
@@ -200,6 +207,12 @@ public class CustomerService {
             String defaultUsoCfdi) {
         logger.info("Creating customer from an inline fiscal receiver: rfc={}, company={}", rfc, companyId);
 
+        // The same two refusals the endpoint answers, for the same reason: a receiver a document is about to state
+        // is a fiscal profile, so a code outside the catalogue and a code that does not apply to the person type
+        // the rfc declares are refused here too (S3) instead of at stamp time.
+        var regimen = resolveRegimenFiscal(regimenFiscal);
+        requireRegimeAppliesTo(rfc, regimen);
+
         var customer = Customer.builder()
                 // Stamped from the sale and never from the request: an inline receiver states no company, and the
                 // sale's is the tenant the row belongs to.
@@ -207,7 +220,7 @@ public class CustomerService {
                 .name(legalName)
                 .rfc(rfc)
                 .legalName(legalName)
-                .regimenFiscal(resolveRegimenFiscal(regimenFiscal))
+                .regimenFiscal(regimen)
                 .fiscalZipCode(fiscalZipCode)
                 .defaultUsoCfdi(resolveDefaultUsoCfdi(defaultUsoCfdi))
                 .salesChannel(GENERAL_SALES_CHANNEL)
@@ -226,6 +239,14 @@ public class CustomerService {
 
         var customer = findScoped(id);
 
+        // The regime this write will leave behind: a stated one replaces the stored one and an omitted one keeps it.
+        // Resolving it once, before any field is touched, is what lets the pair rule judge the row that will exist
+        // and not the field that arrived (S3).
+        var statedRegimen = resolveRegimenFiscal(request.regimenFiscal());
+        // The rfc is not optional in the same sense: `setRfc` below always writes it, so an omitted rfc clears it and
+        // the effective pair then has no rfc to judge — which is a profile this unit leaves alone (S4).
+        requireRegimeAppliesTo(request.rfc(), statedRegimen != null ? statedRegimen : customer.getRegimenFiscal());
+
         customer.setName(request.name());
         customer.setEmail(request.email());
         customer.setPhone(request.phone());
@@ -239,8 +260,8 @@ public class CustomerService {
         if (request.legalName() != null) {
             customer.setLegalName(request.legalName());
         }
-        if (request.regimenFiscal() != null) {
-            customer.setRegimenFiscal(resolveRegimenFiscal(request.regimenFiscal()));
+        if (statedRegimen != null) {
+            customer.setRegimenFiscal(statedRegimen);
         }
         if (request.fiscalStreet() != null) {
             customer.setFiscalStreet(request.fiscalStreet());
@@ -370,8 +391,42 @@ public class CustomerService {
             return null;
         }
         return RegimenFiscal.fromCode(code)
-                .orElseThrow(() -> new InvalidReceiverRegimenFiscalException(code))
+                .orElseThrow(() -> InvalidReceiverRegimenFiscalException.unknownCode(code))
                 .code();
+    }
+
+    /**
+     * Refuses a regime that does not apply to the person type the customer's rfc declares (S3).
+     *
+     * <p><b>Why the service and not the request record.</b> The rule reads two facts that do not arrive together: the
+     * rfc's length states the person type ({@link PersonaFiscal#ofRfc(String)}) and the catalogue states what the
+     * code applies to. On an update the request may state only one of them, and bean validation cannot see the
+     * stored half at all.</p>
+     *
+     * <p><b>Why it stays silent when either fact is absent.</b> A regime is required to <b>issue</b> and not to sell
+     * (S1 of {@code odd/tasks/cfdi-fiscal-document.md}, {@code D3} of this record), so a profile with no rfc or no
+     * regime is a state this tree already accepts and this unit does not narrow. A length that states no person type
+     * derives nothing ({@code D2}), which is why an eleven-character or padded rfc is silent here instead of
+     * acquiring a refusal: the shape is {@code @ValidRFC}'s question, not this rule's.</p>
+     *
+     * <p><b>Why the caller passes the pair that will remain.</b> The repository's rule is to validate the state that
+     * stays, not the field that arrived: a create states both facts, and an update states one of them while the other
+     * is whatever the row already holds. Passing the effective pair is what makes an update that only replaces the rfc
+     * refuse a regime it inherited.</p>
+     *
+     * @param rfc the rfc the profile will hold after this write, or {@code null}
+     * @param regimenFiscal the resolved regime the profile will hold after this write, or {@code null}
+     */
+    private static void requireRegimeAppliesTo(String rfc, String regimenFiscal) {
+        var personType = PersonaFiscal.ofRfc(rfc);
+        var regime = RegimenFiscal.fromCode(regimenFiscal);
+        if (personType.isEmpty() || regime.isEmpty()) {
+            return;
+        }
+        if (regime.get().aplicaA(personType.get())) {
+            return;
+        }
+        throw InvalidReceiverRegimenFiscalException.forPersonType(regime.get().code(), personType.get());
     }
 
     /**

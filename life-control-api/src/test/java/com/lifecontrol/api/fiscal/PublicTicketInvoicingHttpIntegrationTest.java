@@ -452,7 +452,11 @@ class PublicTicketInvoicingHttpIntegrationTest extends AbstractPostgresIntegrati
     // ──────────────────────────────────────
 
     /** The inline shape, as the JSON a ticket holder states: the five facts and no {@code customerId}. */
-    private static final String INLINE_RFC = "PBK020202AB1";
+    /**
+     * The inline receiver of these cases: thirteen characters on purpose, because it is a persona física and
+     * {@link FiscalDocumentSeed#RECEIVER_REGIME} applies only to that type.
+     */
+    private static final String INLINE_RFC = "PBKE020202AB1";
 
     private static final String INLINE_NAME = "Public Ticket Inline Receiver SA de CV";
 
