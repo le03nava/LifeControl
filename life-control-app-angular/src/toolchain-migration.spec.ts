@@ -70,7 +70,7 @@ describe('Angular 22 migration invariants', () => {
     }
     expect(all['typescript']).toBe('~6.0.3');
     expect(all['angular-eslint']).toBe('22.8.0');
-    expect(all['typescript-eslint']).toMatch(/^\^8\.73\.0$/);
+    expect(all['typescript-eslint']).toMatch(/^\^8\.75\.0$/);
     expect(all['keycloak-angular']).toMatch(/^\^22\./);
 
     // Removed in v22: `@angular/animations` is deprecated and its only consumer here migrated,
