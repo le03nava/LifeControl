@@ -64,7 +64,7 @@ per bucket and per total — rather than deciding it again or leaving it out.
 | T1 | S3 | Resolve the unknown before any contract: read `fiscal_documents`'s declared numbers and the writer that fills them, and state whether a per-document join against a line's `tax_amount` is sound, ambiguous or absent — with `path:line` evidence, and the ruling recorded in this record | this record, T1 findings |
 | T2 | S1, S4 | The tax grouping: one statement per `(currency, store, tax_code, tax_rate)` with base, tax and total, from the line's own snapshots, on the range and state filter the family shares | `TAX_BUCKETS`; suite 14 cases / 0 failures |
 | T3 | S2 | The discount split: `promotion_id` explained versus not, per bucket, from the derived line and document columns | `DISCOUNTS`; the promoted/unexplained case |
-| T4 | S1 | The contract, the path and the gate: DTOs, an endpoint under `/api/companies/{companyId}/sales-reports/`, `@Transactional(readOnly = true)` on every public method, `lc-admin`/`lc-sales` | full API suite 1,217 classes / 5,447 tests / 0 failures |
+| T4 | S1 | The contract, the path and the gate: DTOs, an endpoint under `/api/companies/{companyId}/sales-reports/`, `@Transactional(readOnly = true)` on every public method, `lc-admin`/`lc-sales` | full API suite 1,217 classes / 5,453 tests / 0 failures, re-run after merging `origin/main` |
 | T5 | S3 | The fiscal column, **only if T1 earns it** — otherwise the limit is stated in the record and in the screen copy instead of being invented. **Ruling: not written.** T1 found the comparison already enforced by the database at stamp time and the join unsound as a report (see `L3`) | this record, `L3` |
 | T6 | S1, S6 | The screen under `/reports/`, reading the endpoint, with `MoneyPipe` and no figure while the read is pending | `tax-discount.spec.ts` 12 cases; `features/reports` 55 |
 | T7 | S1 | The menu entry for the roles the route admits, and the route itself under the `.routes.ts` that owns the child | `header.spec.ts` 97 cases |
@@ -126,7 +126,9 @@ them changed the branch:
   and `discount_total`, never against the rounded total. Same shape as the sibling by item, and left as it is
   rather than papered over.
 
-Evidence at this point: full API suite **1,217 classes / 5,445 tests / 0 failures / 0 skipped**;
+Evidence at this point: full API suite **1,217 classes / 5,453 tests / 0 failures / 0 skipped**, the last run on the
+branch after `origin/main` was merged into it (`fix/sales-order-money-scale`, whose change reads the same money this
+report groups);
 `spotlessCheck` and `spotbugsMain` clean; all twenty `.github/scripts/tests/*.test.sh` suites green
 (`odd-status-headers` 78/0, `odd-citations` 29/0); Angular full gate `npm run test:coverage:check` green at
 **4,528 tests / 225 files**.
