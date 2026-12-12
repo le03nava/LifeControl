@@ -250,6 +250,21 @@ le dan al documento su propio dinero, **derivado en la base** (`odd/tasks/purcha
 
 ---
 
+## Dinero de la venta en las respuestas (`servedMoney`)
+
+Las columnas de la venta son `NUMERIC(19,4)` desde `V80` y hasta esta unidad la respuesta no lo decía: el alta de
+línea contestaba `108.0000`, el cobro `108.00` y la lectura siguiente `108.0` para el mismo documento guardado, porque
+el cobro arma su respuesta desde la instancia que escribió —con el total en las unidades menores de la moneda— y no
+desde la fila. `SalesOrderService.servedMoney` normaliza a la escala del esquema.
+
+| Regla | Valor |
+|-------|-------|
+| Dónde | En los **tres** mappers (`toResponse`, `toItemResponse`, `toPaymentResponse`), que son los únicos lugares donde se arma una respuesta de venta: todos los caminos de retorno —lista, lectura, alta, edición, cobro, líneas y pagos— pasan por ellos |
+| Qué | Los cinco importes del documento, los tres de la línea, los importes de cada pago, y `quantity` / `listPrice` / `discountApplied`, que son `NUMERIC(19,4)` en la misma fila |
+| Cómo | `setScale(4, HALF_UP)`: **ensanchar, no redondear**. Una columna de cuatro decimales no guarda un quinto, así que el único redondeo posible es un campo que el caller manda con más precisión de la que la columna retiene, y la columna lo habría redondeado igual |
+| Lo que **no** cambia | La comparación que cierra la venta sigue siendo `compareTo`: cobrar `108` contra un total de `108.0000` se acepta. Servir cuatro decimales no cambia lo que un caller puede mandar |
+| Moneda y nulos | `null` sigue siendo `null`; no se convierte nada entre monedas y la moneda del documento no se toca |
+
 ## Corte de ventas por período (`/sales-reports/period-cut`)
 
 El corte que un operador mira al cerrar el día. El árbol sabía qué asentó el libro (`/accounting/*`) y cuánto ganó
