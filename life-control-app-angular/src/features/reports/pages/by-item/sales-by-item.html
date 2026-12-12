@@ -1,0 +1,240 @@
+<div class="sales-by-item-page">
+  <app-page-header
+    title="Ventas por ítem"
+    subtitle="Unidades, base, descuento, impuesto, total, costo y margen por variante, con las líneas canceladas aparte"
+  />
+
+  <!--
+    The only two filters the endpoint accepts. There is no store filter and no search box: the answer carries
+    every `(currency, store, variant)` bucket of the range, and offering a filter the request cannot express
+    would be a control that lies about what it does.
+  -->
+  <div class="filters-section">
+    <mat-form-field appearance="outline" class="date-field" subscriptSizing="dynamic">
+      <mat-label>Desde</mat-label>
+      <input
+        matInput
+        type="date"
+        [value]="fromDate()"
+        (input)="fromDate.set($any($event.target).value)"
+      />
+    </mat-form-field>
+
+    <mat-form-field appearance="outline" class="date-field" subscriptSizing="dynamic">
+      <mat-label>Hasta</mat-label>
+      <input
+        matInput
+        type="date"
+        [value]="toDate()"
+        (input)="toDate.set($any($event.target).value)"
+      />
+    </mat-form-field>
+  </div>
+
+  @if (loading()) {
+    <!--
+      Nothing numeric while the answer of these filters is unknown: no zero, no placeholder row, no total.
+    -->
+    <p class="loading-text" data-testid="by-item-loading">
+      Cargando el reporte de ventas por ítem...
+    </p>
+  } @else if (error(); as err) {
+    <div class="error-state" data-testid="by-item-error">
+      <mat-icon fontIcon="error" />
+      <p>{{ err }}</p>
+      <button mat-stroked-button type="button" data-testid="retry-by-item" (click)="retry()">
+        Reintentar
+      </button>
+    </div>
+  } @else if (report(); as answer) {
+    <section class="buckets" data-testid="by-item-buckets">
+      <h2 class="section-title">Por variante y tienda</h2>
+      <p class="muted range-caption">
+        Rango: {{ answer.from ?? 'sin límite' }} — {{ answer.to ?? 'sin límite' }}
+      </p>
+
+      @if (buckets().length > 0) {
+        <div class="buckets-table-wrapper">
+          <table class="buckets-table">
+            <thead>
+              <tr>
+                <th scope="col">Producto / variante</th>
+                <th scope="col">Tienda</th>
+                <th scope="col">Cantidad</th>
+                <th scope="col">Subtotal</th>
+                <th scope="col">Descuento</th>
+                <th scope="col">Impuesto</th>
+                <th scope="col">Total</th>
+                <th scope="col">Costo</th>
+                <th scope="col">Margen</th>
+                <th scope="col">Margen %</th>
+                <th scope="col">Canceladas</th>
+              </tr>
+            </thead>
+            <tbody>
+              <!--
+                Every money cell prints through `money` with **its own** bucket currency, and every figure is a
+                field of the answer: the screen derives nothing and never adds one currency to another.
+              -->
+              @for (
+                bucket of buckets();
+                track bucket.currency + bucket.storeId + bucket.variantId
+              ) {
+                <tr data-testid="by-item-row">
+                  <td>{{ itemLabel(bucket) }}</td>
+                  <td>{{ storeLabel(bucket) }} · {{ bucket.currency }}</td>
+                  <td>{{ bucket.quantity | number: '1.0-3' }}</td>
+                  <td>{{ bucket.subtotal | money: bucket.currency }}</td>
+                  <td>{{ bucket.discountTotal | money: bucket.currency }}</td>
+                  <td>{{ bucket.taxTotal | money: bucket.currency }}</td>
+                  <td data-testid="row-total">
+                    {{ bucket.totalAmount | money: bucket.currency }}
+                  </td>
+                  <!--
+                    An unknown cost is an absence, never a `0`: a zero cost would print a 100% margin nobody
+                    earned. The same holds for the margin and its rate.
+                  -->
+                  <td data-testid="row-cost">
+                    @if (bucket.costAmount === null) {
+                      —
+                    } @else {
+                      {{ bucket.costAmount | money: bucket.currency }}
+                    }
+                  </td>
+                  <td data-testid="row-margin">
+                    @if (bucket.marginAmount === null) {
+                      —
+                    } @else {
+                      {{ bucket.marginAmount | money: bucket.currency }}
+                    }
+                  </td>
+                  <td data-testid="row-margin-rate">
+                    @if (bucket.marginRate === null) {
+                      —
+                    } @else {
+                      {{ bucket.marginRate | percent: '1.0-2' }}
+                    }
+                  </td>
+                  <!--
+                    The cancelled lines are **beside** the money, never inside it: a cancelled line did not
+                    sell, and stating the difference is what lets this report be reconciled against the
+                    document-based ones instead of quietly disagreeing with them.
+                  -->
+                  <td class="cancelled-cell" data-testid="row-cancelled">
+                    <span class="cancelled-count">
+                      {{ bucket.cancelledLines.count }} líneas canceladas
+                    </span>
+                    <span>{{ bucket.cancelledLines.totalAmount | money: bucket.currency }}</span>
+                  </td>
+                </tr>
+
+                <!--
+                  An absence without a size is not a fact an operator can act on: the units the ledger never
+                  costed are named, and so is the consequence — the margin excludes them.
+                -->
+                @if (bucket.uncostedQuantity > 0) {
+                  <tr class="uncosted-row" data-testid="row-uncosted">
+                    <td colspan="11">
+                      {{ bucket.uncostedQuantity | number: '1.0-3' }} unidades vendidas sin costo en
+                      el libro: el margen las excluye.
+                    </td>
+                  </tr>
+                }
+              }
+            </tbody>
+          </table>
+        </div>
+      } @else {
+        <p class="empty-state" data-testid="by-item-empty">
+          No hay ventas de ningún ítem en este período.
+        </p>
+      }
+    </section>
+
+    <section class="totals" data-testid="by-item-totals">
+      <!--
+        One card per currency, exactly as the answer states it: two currencies are never added together, and
+        the screen never folds these figures out of the buckets above.
+      -->
+      <h2 class="section-title">Totales por moneda (toda la empresa)</h2>
+
+      @if (totals().length > 0) {
+        <div class="totals-grid">
+          @for (total of totals(); track total.currency) {
+            <mat-card appearance="outlined" class="total-card" data-testid="total-card">
+              <mat-card-header>
+                <mat-card-title>{{ total.currency }}</mat-card-title>
+                <mat-card-subtitle>
+                  {{ total.orderCount }} tickets · {{ total.lineCount }} líneas
+                </mat-card-subtitle>
+              </mat-card-header>
+
+              <mat-card-content>
+                <dl class="money-parts">
+                  <dt>Cantidad</dt>
+                  <dd>{{ total.quantity | number: '1.0-3' }}</dd>
+
+                  <dt>Subtotal</dt>
+                  <dd>{{ total.subtotal | money: total.currency }}</dd>
+
+                  <dt>Descuento</dt>
+                  <dd>{{ total.discountTotal | money: total.currency }}</dd>
+
+                  <dt>Impuesto</dt>
+                  <dd>{{ total.taxTotal | money: total.currency }}</dd>
+
+                  <dt>Total</dt>
+                  <dd>{{ total.totalAmount | money: total.currency }}</dd>
+
+                  <dt>Costo</dt>
+                  <dd>
+                    @if (total.costAmount === null) {
+                      —
+                    } @else {
+                      {{ total.costAmount | money: total.currency }}
+                    }
+                  </dd>
+
+                  <dt>Margen</dt>
+                  <dd>
+                    @if (total.marginAmount === null) {
+                      —
+                    } @else {
+                      {{ total.marginAmount | money: total.currency }}
+                    }
+                  </dd>
+
+                  <dt>Margen %</dt>
+                  <dd>
+                    @if (total.marginRate === null) {
+                      —
+                    } @else {
+                      {{ total.marginRate | percent: '1.0-2' }}
+                    }
+                  </dd>
+
+                  <dt>Líneas canceladas</dt>
+                  <dd>
+                    {{ total.cancelledLines.count }} ·
+                    {{ total.cancelledLines.totalAmount | money: total.currency }}
+                  </dd>
+
+                  @if (total.uncostedQuantity > 0) {
+                    <dt>Unidades sin costo</dt>
+                    <dd>{{ total.uncostedQuantity | number: '1.0-3' }} (el margen las excluye)</dd>
+                  }
+                </dl>
+              </mat-card-content>
+            </mat-card>
+          }
+        </div>
+      } @else {
+        <p class="muted">El rango no tiene ventas completadas: no hay totales que mostrar.</p>
+      }
+    </section>
+  } @else {
+    <p class="muted" data-testid="by-item-no-company">
+      Elegí una empresa para ver el reporte de ventas por ítem.
+    </p>
+  }
+</div>

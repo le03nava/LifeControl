@@ -7,9 +7,9 @@ cancelled lines of each bucket stated beside the money instead of silently in or
 **Status**: implemented — the read-only endpoint over the money the schema already derives
 (`sales_order_items`), the frozen cost the ledger already wrote (`stock_allocation`), and the three rulings the
 period cut left open: a cancelled line is excluded and counted, the margin is the ledger's `COST_OF_SALES`
-definition and nothing else, and the date axis is the document's. **Slice 1 is what exists**; what remains is
-slice 2 (`T6`–`T8`): the screen under `/reports` with its tests, the `S10` decision about the parent route's gate,
-and the `AGENTS.md` section.
+definition and nothing else, and the date axis is the document's. **Both slices exist** (`T1`–`T8`): the API and
+the screen under `/reports/by-item` with its tests. What remains is not a spec of this record: the `Reportes`
+menu entry still offers the sales cut only to an admin (`header.ts`), a menu decision taken apart, not a gate.
 **Risk**: item 3 (shared contracts) — the endpoint lands in the existing `salesreport` package and adds no
 migration, no column and no change to any table those reports read.
 
@@ -104,9 +104,9 @@ migration, no column and no change to any table those reports read.
 | T3 | `GET /sales-reports/by-item` in `SalesPeriodCutController` under `lc-admin`/`lc-sales` | S1 S2 | inline | slice 1 |
 | T4 | Integration test on real Postgres: buckets, cancelled lines, margin with and without a cost, currency separation, inverted range, reconciliation against the period cut | S4 S5 S6 S7 | inline | slice 1 |
 | T5 | Static gates (`spotlessCheck`, `spotbugsMain`) and the focused suite | — | inline | slice 1 |
-| T6 | Screen under `/reports` with its tests | S1 S9 | pending (slice 2) | |
-| T7 | `/reports` gate: close `L6` or accept it a second time | S10 | pending (slice 2) | |
-| T8 | `AGENTS.md` section and the record's closing evidence | S9 | pending (slice 2) | |
+| T6 | Screen under `/reports` with its tests | S1 S9 | subagent `gentle-ai-worker` | slice 2 |
+| T7 | `/reports` gate: close `L6` or accept it a second time | S10 | subagent `gentle-ai-worker` | slice 2 |
+| T8 | `AGENTS.md` section and the record's closing evidence | S9 | subagent `gentle-ai-worker` | slice 2 |
 
 ## Log
 
@@ -165,3 +165,30 @@ declared before the work started — the API and the screen — and it is not mo
 written down here so the delivery shape is chosen against it and not against an assumption. Anything that
 shrinks it has to be a real cut (the totals statement or the reconciliation case are their own candidates), not
 a split invented to fit a number.
+
+`L9` — The two decisions the human took on 2026-12-11, before slice 2 started, and what followed from them.
+
+- **`S10`/`L6`: close the gap.** `/reports` stops being `lc-admin`-only. The pair lives in
+  `SALES_REPORT_ROLES = [LC_ADMIN, LC_SALES]` (`core/security/roles.ts`) and the parent entry keeps the
+  **client-role** shape (`roles` + `clientId`), because the realm-role `{ role: 'admin' }` form refuses every
+  holder of the `lc-admin` client role. It is a new constant and not a reuse of `VARIANT_ROLES`: the value is the
+  same and the meaning is not. The one child narrower than the gate is the audit trail, whose endpoint is
+  `hasRole('lc-admin')`: a sales caller reaches the route and the read answers 403. That consequence is written in
+  `app.routes.ts` and in `AGENTS.md` rather than left to be discovered.
+- **Delivery: the chain after slice 2.** Nothing was pushed until the screen existed; the two slices are the two
+  PRs, as in `#1117`/`#1118`/`#1119`.
+
+Evidence for slice 2, measured in the worktree: `npm ci` (node_modules was absent), `npx prettier --write` over
+ the eight touched files, `npm run lint` exit 0, `npx ng test --watch=false --include='src/features/reports/pages/by-item/**/*.spec.ts'`
+**8 passed**, `--include='src/features/reports/**/*.spec.ts'` **43 passed** (5 files),
+`--include='src/app/app.routes.spec.ts'` **15 passed**, `--include='src/core/security/roles.spec.ts'` **24 passed**.
+The by-item spec was RED first against a template holding only the header, the filters and the two states —
+6 failed / 2 passed — and GREEN after the table; the gate change was RED in `app.routes.spec.ts` (which pinned
+`roles: ['lc-admin']`) until that one assertion was updated to the new pair, which is the edit `T7` owes.
+Not run: the full `npm test` (the focused runs are what `T6` declares) and any e2e, which mocks its own API.
+
+`L10` — Open, and deliberately not decided here: the `Reportes` menu entry in `core/layout/header/header.ts`
+offers the sales cut to an admin only, and none offers `/reports/by-item`, so a `lc-sales` caller reaches both
+screens by URL. The menu is a decision of its own in this tree, not a consequence of a route gate, and
+`header.spec.ts` pins the current behaviour — so it is named as the next decision instead of changed under this
+unit.
