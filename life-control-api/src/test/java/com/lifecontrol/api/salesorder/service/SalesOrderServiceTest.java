@@ -584,6 +584,31 @@ class SalesOrderServiceTest {
         order.setTotalAmount(new BigDecimal(totalAmount));
     }
 
+    /**
+     * States the three money columns the schema derives — {@code subtotal} ({@code V81}), {@code tax_amount} and
+     * {@code final_price} ({@code V90}) — on a line fixture.
+     *
+     * <p><b>Why reflection and not a setter.</b> All three are mapped {@code insertable = false, updatable =
+     * false}: no path of this application writes them and none may, so the entity states no setter for them, and a
+     * unit test that needs a line as the database would return it has to forge the fields. {@code ProductTest}
+     * forges {@code attributes} the same way.</p>
+     */
+    private static void givenLineMoney(SalesOrderItem line, String subtotal, String taxAmount, String finalPrice) {
+        setMoneyField(line, "subtotal", subtotal);
+        setMoneyField(line, "taxAmount", taxAmount);
+        setMoneyField(line, "finalPrice", finalPrice);
+    }
+
+    private static void setMoneyField(SalesOrderItem line, String name, String value) {
+        try {
+            var field = SalesOrderItem.class.getDeclaredField(name);
+            field.setAccessible(true);
+            field.set(line, new BigDecimal(value));
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("cannot state the line's " + name + " on the fixture", e);
+        }
+    }
+
     // ─────────────────────────────────────────────
     // the response's status pair
     // ─────────────────────────────────────────────
@@ -852,6 +877,234 @@ class SalesOrderServiceTest {
             assertThat(charge.changeAmount()).isNull();
             verify(salesOrderRepository).findCurrencyCode(orderId);
             verify(salePaymentRepository).findBySalesOrderIdOrderByPaidAtAsc(orderId);
+        }
+
+        /**
+         * The scale the schema states, asked from the reader's side (ADR-0002 decision 1: every part is
+         * {@code NUMERIC(19,4)}).
+         *
+         * <p><b>Why a mock can still prove this, and what it proves.</b> {@code recomputeBreakdown} rounds the
+         * document's total to the currency's minor units — two for {@code MXN} — while the three parts it reads
+         * from the aggregate come back at {@code MONEY_SCALE}; the columns themselves are {@code NUMERIC(19,4)},
+         * so a reload returns that same total at four decimals. A response built inside the transaction that
+         * wrote it therefore answered a different {@code BigDecimal} for the same money than the same document
+         * read a moment later: equal under {@code compareTo}, different under {@code equals}. The fixture states
+         * the breakdown exactly as that write leaves it, which is what makes this an assertion about the response
+         * boundary instead of about a value that happened to be four decimals already.</p>
+         */
+        @Test
+        @DisplayName(
+                "every document part is served at the schema's four decimals, including a total this transaction computed")
+        void getSalesOrderById_ServesEveryDocumentMoneyPartAtTheSchemaScale() {
+            givenBreakdown(testOrder, "100.0000", "0.0000", "8.0000", "0.0000", "108.00");
+            when(salesOrderRepository.findById(orderId)).thenReturn(Optional.of(testOrder));
+            when(itemRepository.findBySalesOrderIdAndEnabledTrue(orderId)).thenReturn(List.of());
+            when(salesOrderRepository.findCurrencyCode(orderId)).thenReturn(Optional.of(TenantFixtures.SEED_CURRENCY));
+            when(salePaymentRepository.findBySalesOrderIdOrderByPaidAtAsc(orderId))
+                    .thenReturn(List.of());
+
+            var result = salesOrderService.getSalesOrderById(orderId);
+
+            assertThat(result.subtotal()).isEqualTo(new BigDecimal("100.0000"));
+            assertThat(result.discountTotal()).isEqualTo(new BigDecimal("0.0000"));
+            assertThat(result.taxTotal()).isEqualTo(new BigDecimal("8.0000"));
+            assertThat(result.roundingAdjustment()).isEqualTo(new BigDecimal("0.0000"));
+            assertThat(result.totalAmount())
+                    .as(
+                            "the same money is the same BigDecimal whether this transaction computed it or a reload returned it")
+                    .isEqualTo(new BigDecimal("108.0000"));
+        }
+
+        /**
+         * The line's half of the same rule: every {@code NUMERIC(19,4)} column of {@code sales_order_items} the
+         * response serves — the three the caller states ({@code quantity}, {@code list_price},
+         * {@code discount_applied}) and the three the schema derives ({@code subtotal} from {@code V81},
+         * {@code tax_amount} and {@code final_price} from {@code V90}) — at the schema's scale, whatever scale the
+         * instance happened to carry. A line the app wrote in this transaction carries the request's scale; a line
+         * read back carries four.
+         */
+        @Test
+        @DisplayName("every line money part is served at the schema's four decimals")
+        void getSalesOrderById_ServesEveryLineMoneyPartAtTheSchemaScale() {
+            var line = SalesOrderItem.builder()
+                    .id(itemId)
+                    .salesOrderId(orderId)
+                    .productVariantId(variantId)
+                    .quantity(new BigDecimal("1.00"))
+                    .listPrice(new BigDecimal("100.00"))
+                    .discountApplied(new BigDecimal("0.00"))
+                    .status(SalesOrderItemState.ADDED)
+                    .enabled(true)
+                    .build();
+            givenLineMoney(line, "100.00", "8.00", "108.00");
+            when(salesOrderRepository.findById(orderId)).thenReturn(Optional.of(testOrder));
+            when(itemRepository.findBySalesOrderIdAndEnabledTrue(orderId)).thenReturn(List.of(line));
+            when(salesOrderRepository.findCurrencyCode(orderId)).thenReturn(Optional.of(TenantFixtures.SEED_CURRENCY));
+            when(salePaymentRepository.findBySalesOrderIdOrderByPaidAtAsc(orderId))
+                    .thenReturn(List.of());
+
+            var served = salesOrderService.getSalesOrderById(orderId).items().get(0);
+
+            assertThat(served.subtotal()).isEqualTo(new BigDecimal("100.0000"));
+            assertThat(served.taxAmount()).isEqualTo(new BigDecimal("8.0000"));
+            assertThat(served.finalPrice()).isEqualTo(new BigDecimal("108.0000"));
+            assertThat(served.quantity()).isEqualTo(new BigDecimal("1.0000"));
+            assertThat(served.listPrice()).isEqualTo(new BigDecimal("100.0000"));
+            assertThat(served.discountApplied()).isEqualTo(new BigDecimal("0.0000"));
+        }
+
+        /**
+         * And the money a response carries in its payment rows. It is the same boundary and the same defect one
+         * field over: a charge answers the amounts its request stated — {@code 108.00} is a legal request — while
+         * the columns are {@code NUMERIC(19,4)}, so leaving the rows alone would reproduce exactly the
+         * two-scales-for-one-payment report this unit exists to close.
+         */
+        @Test
+        @DisplayName("the money a response carries in its payment rows is served at the schema's four decimals")
+        void getSalesOrderById_ServesPaymentMoneyAtTheSchemaScale() {
+            var methodId = UUID.randomUUID();
+            var payment = SalePayment.charge(
+                    companyId,
+                    orderId,
+                    methodId,
+                    new BigDecimal("108.00"),
+                    new BigDecimal("200.00"),
+                    new BigDecimal("92.00"),
+                    "seller");
+            when(salesOrderRepository.findById(orderId)).thenReturn(Optional.of(testOrder));
+            when(itemRepository.findBySalesOrderIdAndEnabledTrue(orderId)).thenReturn(List.of());
+            when(salesOrderRepository.findCurrencyCode(orderId)).thenReturn(Optional.of(TenantFixtures.SEED_CURRENCY));
+            when(salePaymentRepository.findBySalesOrderIdOrderByPaidAtAsc(orderId))
+                    .thenReturn(List.of(payment));
+
+            var served = salesOrderService.getSalesOrderById(orderId).payments().get(0);
+
+            assertThat(served.amount()).isEqualTo(new BigDecimal("108.0000"));
+            assertThat(served.tenderedAmount()).isEqualTo(new BigDecimal("200.0000"));
+            assertThat(served.changeAmount()).isEqualTo(new BigDecimal("92.0000"));
+        }
+
+        /**
+         * The rule read from the client's side: a document charged and then read answers the same five parts as the
+         * same {@code BigDecimal}s, and every one of them — plus the line's own three — states the schema's four
+         * decimals.
+         *
+         * <p><b>Why the fixture states one document at two scales, and why the assertion is {@code equals}.</b> A
+         * charge answers from the instance the transaction just wrote, and {@code recomputeBreakdown} states that
+         * total at the currency's minor units — two for {@code MXN} — while the three parts it sums from the aggregate
+         * already come back at {@code MONEY_SCALE}. The read that follows runs after the commit and answers the
+         * column, which is {@code NUMERIC(19,4)} and therefore {@code 108.0000}. So the two answers carry the same
+         * money at different scales, and {@code equals} is the only comparison that notices: {@code compareTo} would
+         * pass with the boundary left exactly as it was, which is why asserting it here would prove nothing. The
+         * fixture reproduces that pair the way the persistence context does — the locked read and the reload inside
+         * the charge answer the same instance, its total at two decimals — and only the later read answers the
+         * column.</p>
+         */
+        @Test
+        @DisplayName("the charge's five money parts are equal, and at the schema's scale, to the read that follows")
+        void getSalesOrderById_ServesTheSameFivePartsTheChargeServed() {
+            var paymentMethodId = UUID.randomUUID();
+            var request = chargeOf(paymentMethodId, "108.0000");
+
+            var pending = SalesOrder.builder()
+                    .id(orderId)
+                    .orderNumber(testOrder.getOrderNumber())
+                    .companyId(companyId)
+                    .customerId(customerId)
+                    .companyStoreId(companyStoreId)
+                    .shiftId(shiftId)
+                    .userId("user123")
+                    .orderDate(testOrder.getOrderDate())
+                    .status(SalesOrderState.PENDING)
+                    .totalAmount(BigDecimal.ZERO)
+                    .enabled(true)
+                    .createdAt(testOrder.getCreatedAt())
+                    .updatedAt(testOrder.getUpdatedAt())
+                    .build();
+
+            // The line as a write leaves it in this transaction: the three derived columns are written by a trigger
+            // and read back at the request's scale, not the column's.
+            var line = SalesOrderItem.builder()
+                    .id(itemId)
+                    .salesOrderId(orderId)
+                    .productVariantId(variantId)
+                    .quantity(new BigDecimal("1.00"))
+                    .listPrice(new BigDecimal("100.00"))
+                    .discountApplied(new BigDecimal("0.00"))
+                    .status(SalesOrderItemState.PENDING)
+                    .enabled(true)
+                    .build();
+            givenLineMoney(line, "100.00", "8.00", "108.00");
+
+            // And the same document as the column states it once the transaction has committed.
+            var asTheRowStatesIt = SalesOrder.builder()
+                    .id(orderId)
+                    .orderNumber(testOrder.getOrderNumber())
+                    .companyId(companyId)
+                    .customerId(customerId)
+                    .companyStoreId(companyStoreId)
+                    .shiftId(shiftId)
+                    .userId("user123")
+                    .orderDate(testOrder.getOrderDate())
+                    .status(SalesOrderState.COMPLETED)
+                    .enabled(true)
+                    .createdAt(testOrder.getCreatedAt())
+                    .updatedAt(testOrder.getUpdatedAt())
+                    .build();
+            givenBreakdown(asTheRowStatesIt, "100.0000", "0.0000", "8.0000", "0.0000", "108.0000");
+
+            // Three statements read this document, and the fixture answers what each of them answers in the
+            // database: the lock and the reload inside the charge both land on the row the transaction just wrote —
+            // in one persistence context that is literally the same instance, carrying 108.00 because
+            // `recomputeBreakdown` states the total at MXN's two minor units — while the read that follows runs
+            // after the commit and returns the column, which is 108.0000.
+            when(salesOrderRepository.findById(orderId))
+                    .thenReturn(Optional.of(pending))
+                    .thenReturn(Optional.of(pending))
+                    .thenReturn(Optional.of(asTheRowStatesIt));
+            when(itemRepository.findBySalesOrderId(orderId)).thenReturn(List.of(line));
+            when(itemRepository.findBySalesOrderIdAndEnabledTrue(orderId)).thenReturn(List.of(line));
+            when(itemRepository.sumMoneyParts(orderId))
+                    .thenReturn(moneyPartsRow(
+                            new BigDecimal("100.0000"), new BigDecimal("0.0000"), new BigDecimal("8.0000")));
+            when(itemRepository.bumpWriteSeq(itemId)).thenReturn(1L);
+
+            var charged = salesOrderService.chargeSalesOrder(orderId, request);
+            var read = salesOrderService.getSalesOrderById(orderId);
+
+            assertThat(charged.subtotal()).isEqualTo(read.subtotal());
+            assertThat(charged.discountTotal()).isEqualTo(read.discountTotal());
+            assertThat(charged.taxTotal()).isEqualTo(read.taxTotal());
+            assertThat(charged.roundingAdjustment()).isEqualTo(read.roundingAdjustment());
+            assertThat(charged.totalAmount())
+                    .as("the total this transaction computed and the total the column states are one BigDecimal")
+                    .isEqualTo(read.totalAmount())
+                    .isEqualTo(new BigDecimal("108.0000"));
+
+            // Both halves are stated on purpose: the value with its scale, because `BigDecimal.equals` compares the
+            // scale too, and the scale itself, because ADR-0002 decision 1 is a statement about decimals.
+            assertThat(charged.subtotal()).isEqualTo(new BigDecimal("100.0000"));
+            assertThat(charged.discountTotal()).isEqualTo(new BigDecimal("0.0000"));
+            assertThat(charged.taxTotal()).isEqualTo(new BigDecimal("8.0000"));
+            assertThat(charged.roundingAdjustment()).isEqualTo(new BigDecimal("0.0000"));
+            assertThat(charged.subtotal().scale()).isEqualTo(4);
+            assertThat(charged.discountTotal().scale()).isEqualTo(4);
+            assertThat(charged.taxTotal().scale()).isEqualTo(4);
+            assertThat(charged.roundingAdjustment().scale()).isEqualTo(4);
+            assertThat(charged.totalAmount().scale())
+                    .as("the total is served at the schema's scale even though the instance carried two decimals")
+                    .isEqualTo(4);
+
+            var chargedLine = charged.items().get(0);
+            var readLine = read.items().get(0);
+            assertThat(chargedLine.subtotal()).isEqualTo(readLine.subtotal()).isEqualTo(new BigDecimal("100.0000"));
+            assertThat(chargedLine.taxAmount()).isEqualTo(readLine.taxAmount()).isEqualTo(new BigDecimal("8.0000"));
+            assertThat(chargedLine.finalPrice())
+                    .isEqualTo(readLine.finalPrice())
+                    .isEqualTo(new BigDecimal("108.0000"));
+            assertThat(chargedLine.subtotal().scale()).isEqualTo(4);
+            assertThat(chargedLine.taxAmount().scale()).isEqualTo(4);
+            assertThat(chargedLine.finalPrice().scale()).isEqualTo(4);
         }
     }
 
@@ -1630,6 +1883,29 @@ class SalesOrderServiceTest {
             // Verify totalAmount was recalculated (findById called in loadAndValidateModifiableSO +
             // recalculateTotalAmount)
             verify(salesOrderRepository, times(2)).findById(orderId);
+        }
+
+        @Test
+        @DisplayName(
+                "the line an item write answers serves every money part, quantity included, at the schema's four decimals")
+        void addSalesOrderItem_ServesTheLineMoneyAtTheSchemaScale() {
+            givenLineMoney(testItem, "100.0000", "8.0000", "108.0000");
+            when(salesOrderRepository.findById(orderId)).thenReturn(Optional.of(testOrder));
+            when(companyStoreRepository.findById(companyStoreId)).thenReturn(Optional.of(testCompanyStore));
+            when(productVariantRepository.existsByIdAndCompanyIdAndEnabledTrue(variantId, companyId))
+                    .thenReturn(true);
+            when(itemRepository.save(any(SalesOrderItem.class))).thenReturn(testItem);
+
+            var served = salesOrderService.addSalesOrderItem(orderId, testItemRequest);
+
+            // The fixture states every one of these at two decimals (testItem: 2.00 / 100.00 / 10.00), so a
+            // mapper that served what the instance carried would answer two and fail here.
+            assertThat(served.quantity().scale()).isEqualTo(4);
+            assertThat(served.listPrice().scale()).isEqualTo(4);
+            assertThat(served.discountApplied().scale()).isEqualTo(4);
+            assertThat(served.subtotal().scale()).isEqualTo(4);
+            assertThat(served.taxAmount().scale()).isEqualTo(4);
+            assertThat(served.finalPrice().scale()).isEqualTo(4);
         }
 
         @Test
@@ -3469,6 +3745,77 @@ class SalesOrderServiceTest {
                 assertThat(payment.getTenderedAmount()).isEqualByComparingTo(new BigDecimal("400.0000"));
                 assertThat(payment.getChangeAmount()).isEqualByComparingTo(new BigDecimal("50.0000"));
             });
+        }
+
+        /**
+         * ADR-0002 M3's comparison, pinned where rewriting it to {@code equals} would break a legal charge.
+         *
+         * <p><b>What the two numbers are.</b> The document's total is {@code 108.0000}: the case states a currency
+         * whose minor unit is the column's own scale — four — so {@code recomputeBreakdown} states the total the way
+         * {@code total_amount NUMERIC(19,4)} stores it. The request states the same money the way a client hands it
+         * over: {@code 108}, with no decimals at all. Both guards that judge the sum — the one that reads the request
+         * before any row exists, and the one that reads the table after it — ask whether the two are the same
+         * <b>money</b>, and {@code compareTo} answers yes while {@code equals} answers no, because
+         * {@code BigDecimal.equals} compares the scale as well as the value. A charge of 108 against a document that
+         * costs exactly 108.0000 would therefore be refused as underpaid by that rewrite, and the assertions below
+         * state the scale difference on the stored row so a suite that stopped producing it stops proving anything.</p>
+         */
+        @Test
+        @DisplayName(
+                "a charge the caller states as 108 closes a document whose total is 108.0000, because the sum is compared with compareTo")
+        void chargeSalesOrder_AnAmountStatedWithFewerDecimalsThanTheTotal_IsAccepted() {
+            var paymentMethodId = UUID.randomUUID();
+            // 108 with no decimals: what a screen hands over, and three decimals fewer than the column states.
+            var request = chargeOf(paymentMethodId, "108");
+
+            // A currency whose minor unit is the column's own scale, so the total this charge judges is 108.0000 and
+            // not 108.00: `recomputeBreakdown` states the total at the currency's minor units, and MXN's two would
+            // leave the case proving a comparison whose scales already agree.
+            when(salesOrderRepository.findCurrencyMinorUnits(orderId)).thenReturn(Optional.of(4));
+
+            var pending = pendingOrder();
+            var line = SalesOrderItem.builder()
+                    .id(itemId)
+                    .salesOrderId(orderId)
+                    .productVariantId(variantId)
+                    .quantity(BigDecimal.ONE)
+                    .listPrice(new BigDecimal("100.00"))
+                    .discountApplied(BigDecimal.ZERO)
+                    .status(SalesOrderItemState.PENDING)
+                    .enabled(true)
+                    .build();
+
+            // The row this transaction wrote and the row its own reload reads are one instance, as they are in one
+            // persistence context: `recomputeBreakdown` stated its total at four decimals and the charge moved it.
+            doReturn(Optional.of(pending)).when(salesOrderRepository).findByIdForUpdate(orderId);
+            when(salesOrderRepository.findById(orderId)).thenReturn(Optional.of(pending));
+            when(itemRepository.findBySalesOrderId(orderId)).thenReturn(List.of(line));
+            when(itemRepository.findBySalesOrderIdAndEnabledTrue(orderId)).thenReturn(List.of());
+            when(itemRepository.sumMoneyParts(orderId))
+                    .thenReturn(moneyPartsRow(
+                            new BigDecimal("100.0000"), new BigDecimal("0.0000"), new BigDecimal("8.0000")));
+            when(itemRepository.bumpWriteSeq(itemId)).thenReturn(1L);
+            // The table's answer inside the transaction: the row this charge just appended.
+            when(salePaymentRepository.findBySalesOrderIdOrderByPaidAtAsc(orderId))
+                    .thenAnswer(invocation -> List.copyOf(appendedPayments));
+
+            var result = salesOrderService.chargeSalesOrder(orderId, request);
+
+            assertThat(result.statusName())
+                    .as("108 closed a document that costs 108.0000 instead of being refused as underpaid")
+                    .isEqualTo("Completed");
+            assertThat(result.totalAmount()).isEqualTo(new BigDecimal("108.0000"));
+            assertThat(appendedPayments).singleElement().satisfies(payment -> {
+                assertThat(payment.getAmount())
+                        .as("the row keeps the amount the caller stated")
+                        .isEqualTo(new BigDecimal("108"));
+                assertThat(payment.getAmount())
+                        .as("so the guards that accepted it compared numbers: equals would have refused it")
+                        .isNotEqualTo(new BigDecimal("108.0000"));
+            });
+            assertThat(result.payments())
+                    .singleElement()
+                    .satisfies(served -> assertThat(served.amount()).isEqualTo(new BigDecimal("108.0000")));
         }
     }
 
