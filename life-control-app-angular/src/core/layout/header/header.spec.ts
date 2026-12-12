@@ -139,7 +139,9 @@ describe('Header', () => {
       expect(companiesItem).toBeDefined();
       expect(companiesItem?.textLink).toBe('Companies');
       expect(items.some((i) => i.routeLink === '/users-admin')).toBe(true);
-      expect(items.length).toBe(12); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Corte de ventas + Configuración + Clientes
+      // Thirteen: the twelve entries plus `Ventas por ítem`, which an admin reaches as one of the two roles
+      // `SALES_REPORT_ROLES` names.
+      expect(items.length).toBe(13); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Corte de ventas + Configuración + Clientes + Ventas por ítem
     });
 
     it('should NOT show Companies menu when user has no company client roles', () => {
@@ -227,7 +229,7 @@ describe('Header', () => {
       expect(component.isCompanyRole()).toBe(true);
       const items = component.items();
       expect(items.some((i) => i.routeLink === '/users-admin')).toBe(true);
-      expect(items.length).toBe(12); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Corte de ventas + Configuración + Clientes
+      expect(items.length).toBe(13); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Corte de ventas + Configuración + Clientes + Ventas por ítem
     });
 
     it('should NOT show Users Admin for lc-company role', () => {
@@ -504,7 +506,9 @@ describe('Header', () => {
       const items = component.items();
       const salesItem = items.find((i) => i.routeLink === '/sales');
       expect(salesItem).toBeDefined();
-      expect(items.length).toBe(3); // Sales + Stock by store + Clientes
+      // Six: Sales + Stock por tienda + Clientes, and the three reports the parent gate and the sales-report
+      // endpoints admit the pair for (`Reportes`, `Corte de ventas`, `Ventas por ítem`).
+      expect(items.length).toBe(6); // Sales + Stock by store + Clientes + Reportes + Corte de ventas + Ventas por ítem
     });
 
     it('should NOT show Sales menu when user has no lc-sales role', () => {
@@ -534,7 +538,7 @@ describe('Header', () => {
       const items = component.items();
       const salesItem = items.find((i) => i.routeLink === '/sales');
       expect(salesItem).toBeDefined();
-      expect(items.length).toBe(12); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Corte de ventas + Configuración + Clientes
+      expect(items.length).toBe(13); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Corte de ventas + Configuración + Clientes + Ventas por ítem
     });
 
     it('should reset isSalesRole on AuthLogout event', () => {
@@ -862,10 +866,10 @@ describe('Header', () => {
     });
   });
 
-  // ─── Reportes menu entry (activity log, lc-admin only) ────────
+  // ─── Reportes menu entry (activity log for admin, sales cut for sales) ────
 
   describe('reports menu entry', () => {
-    it('should show Reportes to lc-admin, appended after Recursos Humanos', () => {
+    it('should show Reportes to lc-admin, pointing at the audit trail', () => {
       const { component } = setup(['lc-admin']);
       const items = component.items();
       const reportsItem = items.find((i) => i.routeLink === '/reports');
@@ -875,6 +879,9 @@ describe('Header', () => {
       expect(reportsItem?.icon).toBe('assessment');
       // The next unused id after `9` Recursos Humanos.
       expect(reportsItem?.id).toBe('10');
+      // `/reports` is the audit trail, which is `hasRole('lc-admin')`: the admin is the caller that can read
+      // it, so that is the destination the entry offers.
+      expect(reportsItem?.routeLink).toBe('/reports');
       // Appended, not inserted: /hr still comes before it. It is no longer the last entry — `Configuración`
       // was appended after it by its own slice — so the claim pinned here is the relative order, not the tail.
       const hrIndex = items.findIndex((i) => i.routeLink === '/hr');
@@ -883,16 +890,36 @@ describe('Header', () => {
       expect(reportsIndex).toBeGreaterThan(hrIndex);
     });
 
-    it('should NOT show Reportes for a non-admin role', () => {
+    it('should offer Reportes to a sales-only caller, pointing at the sales cut instead of the audit trail', () => {
+      // The `/reports` parent gate is `SALES_REPORT_ROLES` (`['lc-admin','lc-sales']`, `S10` of
+      // `odd/tasks/sales-report-by-item.md`), so a sales caller reaches the subtree; the default child is the
+      // audit trail, whose endpoint is `hasRole('lc-admin')` and would answer this caller with a 403 inside the
+      // screen. The entry therefore points at the cut, which the same pair admits.
+      const { fixture, component } = setup(['lc-sales']);
+
+      expect(component.isAdmin()).toBe(false);
+      const reportsItem = component.items().find((i) => i.textLink === 'Reportes');
+      expect(reportsItem).toBeDefined();
+      expect(reportsItem?.routeLink).toBe('/reports/sales-cut');
+      expect(reportsItem?.id).toBe('10');
+      // The rendered label carries that destination: a sales caller has a control, not just a URL.
+      const entry = findNavItem(fixture, 'Reportes');
+      expect(entry?.querySelector('a')?.getAttribute('href')).toBe('/reports/sales-cut');
+    });
+
+    it('should NOT show Reportes to a role outside the report pair', () => {
+      // `lc-company` holds neither `lc-admin` nor `lc-sales`, so neither the parent gate nor the endpoints
+      // admit it, and no entry pointing into the reports subtree appears under another name either.
       const { component } = setup(['lc-company']);
 
       expect(component.isAdmin()).toBe(false);
-      expect(component.items().some((i) => i.routeLink === '/reports')).toBe(false);
+      expect(component.isSalesRole()).toBe(false);
+      expect(component.items().some((i) => i.routeLink.startsWith('/reports'))).toBe(false);
     });
 
     it('should keep every pre-existing entry and its id in the order they had', () => {
-      // PRESERVE pin for the menu these entries were appended to: adding Reportes, Configuración and
-      // then Corte de ventas must not reorder, re-id or drop an entry that was already there.
+      // PRESERVE pin for the menu these entries were appended to: adding Reportes, Configuración, Corte de
+      // ventas and then Ventas por ítem must not reorder, re-id or drop an entry that was already there.
       const { component } = setup(['lc-admin']);
       const items = component.items();
 
@@ -909,6 +936,7 @@ describe('Header', () => {
         '11',
         '12',
         '13',
+        '14',
       ]);
       expect(items.map((i) => i.routeLink)).toEqual([
         '/companies',
@@ -923,12 +951,14 @@ describe('Header', () => {
         '/configuration',
         '/customers',
         '/reports/sales-cut',
+        '/reports/by-item',
       ]);
     });
 
-    it('should offer Corte de ventas to lc-admin, appended with the next free id', () => {
+    it('should offer Corte de ventas to lc-admin with the next free id of its slice', () => {
       const { component } = setup(['lc-admin']);
       const items = component.items();
+      const routes = items.map((i) => i.routeLink);
       const salesCut = items.find((i) => i.routeLink === '/reports/sales-cut');
 
       expect(salesCut).toBeDefined();
@@ -936,16 +966,28 @@ describe('Header', () => {
       // The next unused id after `12` Clientes; the Reports entry keeps `10`.
       expect(salesCut?.id).toBe('13');
       expect(items.find((i) => i.routeLink === '/reports')?.id).toBe('10');
-      // Appended, not inserted: every entry above keeps its pinned position.
-      expect(items[items.length - 1].routeLink).toBe('/reports/sales-cut');
+      // Appended when it landed, not inserted: every entry above it kept its position, and `Ventas por ítem`
+      // was appended after it, so the cut now sits one before the tail.
+      expect(routes.indexOf('/reports/sales-cut')).toBe(routes.indexOf('/customers') + 1);
+      expect(routes[routes.length - 1]).toBe('/reports/by-item');
     });
 
-    it('should NOT offer Corte de ventas to a sales-only user the route refuses', () => {
-      // The endpoint admits `lc-sales`, but the `/reports` route's parent gate is `lc-admin` only, so an
-      // entry offered to a sales user would promise a screen the router answers with `/unauthorized`.
+    it('should offer Corte de ventas to a sales-only caller, the other role of the parent gate', () => {
+      // The reason it used to be admin-only is gone: the `/reports` parent gate is `SALES_REPORT_ROLES`
+      // (`['lc-admin','lc-sales']`, `S10` of `odd/tasks/sales-report-by-item.md`) and the cut's endpoint always
+      // admitted that pair, so the entry and the route name the same two roles.
+      //
+      // It is found by its own `id` and not by `routeLink`, because for this caller `Reportes` points at the same
+      // screen — the audit trail is admin-only, so that is the destination the entry above offers a sales caller.
+      // Two labels, one destination, and each still an entry of its own.
       const { component } = setup(['lc-sales']);
 
-      expect(component.items().some((i) => i.routeLink === '/reports/sales-cut')).toBe(false);
+      expect(component.isSalesRole()).toBe(true);
+      expect(component.isAdmin()).toBe(false);
+      const salesCut = component.items().find((i) => i.id === '13');
+      expect(salesCut).toBeDefined();
+      expect(salesCut?.textLink).toBe('Corte de ventas');
+      expect(salesCut?.routeLink).toBe('/reports/sales-cut');
     });
 
     it('should render the Corte de ventas label as a link to the cut, with no caret and no panel', () => {
@@ -954,6 +996,50 @@ describe('Header', () => {
 
       expect(entry).toBeDefined();
       expect(entry?.querySelector('a')?.getAttribute('href')).toBe('/reports/sales-cut');
+      expect(entry?.querySelector('.submenu-trigger')).toBeNull();
+      expect(entry?.querySelector('mat-menu')).toBeNull();
+    });
+  });
+
+  // ─── Ventas por ítem menu entry (lc-admin / lc-sales, SALES_REPORT_ROLES) ───
+
+  describe('sales by item menu entry', () => {
+    it('should offer Ventas por ítem to lc-admin, appended last with the next free id', () => {
+      const { component } = setup(['lc-admin']);
+      const items = component.items();
+      const byItem = items.find((i) => i.routeLink === '/reports/by-item');
+
+      expect(byItem).toBeDefined();
+      expect(byItem?.textLink).toBe('Ventas por ítem');
+      // The next unused id after `13` Corte de ventas. `table_chart` is not the icon of any neighbouring
+      // entry: `assessment` belongs to Reportes and `summarize` to Corte de ventas.
+      expect(byItem?.id).toBe('14');
+      expect(byItem?.icon).toBe('table_chart');
+      // Appended at the end, so no entry that was already there moved.
+      expect(items[items.length - 1].routeLink).toBe('/reports/by-item');
+    });
+
+    it('should offer Ventas por ítem to lc-sales, the other role the route and the endpoint name', () => {
+      // `GET /sales-reports/by-item` is `hasAnyRole('lc-admin','lc-sales')` and the parent `/reports` gate is
+      // the same pair, so a sales-only caller reaches the screen and must reach it from the menu.
+      const { component } = setup(['lc-sales']);
+
+      expect(component.isAdmin()).toBe(false);
+      expect(component.items().some((i) => i.routeLink === '/reports/by-item')).toBe(true);
+    });
+
+    it('should NOT offer Ventas por ítem to a role outside the report pair', () => {
+      const { component } = setup(['lc-company']);
+
+      expect(component.items().some((i) => i.routeLink === '/reports/by-item')).toBe(false);
+    });
+
+    it('should render the Ventas por ítem label as a link to the report, with no caret and no panel', () => {
+      const { fixture } = setup(['lc-sales']);
+      const entry = findNavItem(fixture, 'Ventas por ítem');
+
+      expect(entry).toBeDefined();
+      expect(entry?.querySelector('a')?.getAttribute('href')).toBe('/reports/by-item');
       expect(entry?.querySelector('.submenu-trigger')).toBeNull();
       expect(entry?.querySelector('mat-menu')).toBeNull();
     });

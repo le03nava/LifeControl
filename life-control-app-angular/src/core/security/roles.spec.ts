@@ -17,6 +17,7 @@ import {
   LC_SENIORITY_LEVEL,
   LC_TAX,
   POSITION_WRITE_ROLES,
+  SALES_REPORT_ROLES,
   SENIORITY_LEVEL_WRITE_ROLES,
   TAX_RATE_ROLES,
   VARIANT_ROLES,
@@ -71,6 +72,14 @@ describe('roles', () => {
       // Literal wire strings, not the imported constants: the route gates and the
       // backend @PreAuthorize both match on these exact names.
       expect(VARIANT_ROLES).toEqual(['lc-admin', 'lc-sales']);
+    });
+  });
+
+  describe('SALES_REPORT_ROLES', () => {
+    it('should be the flat [lc-admin, lc-sales] allow-list', () => {
+      // Literal wire strings: SalesPeriodCutController's @PreAuthorize set and the `/reports`
+      // parent route gate both match on these exact names.
+      expect(SALES_REPORT_ROLES).toEqual(['lc-admin', 'lc-sales']);
     });
   });
 

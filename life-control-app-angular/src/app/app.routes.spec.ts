@@ -102,17 +102,17 @@ describe('app.routes', () => {
     });
   });
 
-  it('should gate the reports route on lc-admin with the lazy feature behind it', () => {
+  it('should gate the reports route on lc-admin and lc-sales with the lazy feature behind it', () => {
     const reportsRoute = routes.find((r) => r.path === 'reports');
 
     expect(reportsRoute).toBeDefined();
     expect(reportsRoute?.loadChildren).toBeDefined();
     // The guard is the one that refuses a direct URL, and its data is the client-role
-    // shape the backend's `hasRole('lc-admin')` mirrors; the realm-role `role: 'admin'`
-    // form would refuse every real administrator instead of every non-administrator.
+    // shape both sales-report endpoints mirror with `hasAnyRole('lc-admin','lc-sales')`; the
+    // realm-role `role: 'admin'` form would refuse every real administrator instead.
     expect(reportsRoute?.canActivate).toEqual([keycloakRoleGuard]);
     expect(reportsRoute?.data).toEqual({
-      roles: ['lc-admin'],
+      roles: ['lc-admin', 'lc-sales'],
       clientId: 'life-control-client',
     });
   });
