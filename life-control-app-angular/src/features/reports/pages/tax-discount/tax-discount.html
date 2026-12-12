@@ -1,0 +1,263 @@
+<div class="tax-discount-page">
+  <app-page-header
+    title="Impuestos y descuentos"
+    subtitle="Impuesto cobrado por código y tasa, y el costo de los descuentos por tienda, con las líneas canceladas aparte"
+  />
+
+  <!--
+    `L3` of `odd/tasks/sales-report-tax-discount.md`, stated on the page and not only in a comment: the fiscal
+    comparison already runs in the database when a document is stamped (`V109` refuses a stamped document whose
+    `tax_transferred` differs from the sale's `tax_total`, within one minor unit), so this report stays on the
+    sales side. A reader who assumed otherwise would read an absence as a zero.
+  -->
+  <p class="scope-note" data-testid="fiscal-limit">
+    Este reporte lee el lado de <strong>ventas</strong>: lo que se cobró y se descontó en los
+    documentos. <strong>No reconcilia</strong> contra los documentos fiscales, porque esa
+    comparación ya corre en la base de datos cuando se timbra un documento.
+  </p>
+
+  <!--
+    The only two filters the endpoint accepts. No store selector and no tax-code selector: the answer already
+    carries every bucket of the range, and a filter the request cannot express would be a control that lies
+    about what it does.
+  -->
+  <div class="filters-section">
+    <mat-form-field appearance="outline" class="date-field" subscriptSizing="dynamic">
+      <mat-label>Desde</mat-label>
+      <input
+        matInput
+        type="date"
+        [value]="fromDate()"
+        (input)="fromDate.set($any($event.target).value)"
+      />
+    </mat-form-field>
+
+    <mat-form-field appearance="outline" class="date-field" subscriptSizing="dynamic">
+      <mat-label>Hasta</mat-label>
+      <input
+        matInput
+        type="date"
+        [value]="toDate()"
+        (input)="toDate.set($any($event.target).value)"
+      />
+    </mat-form-field>
+  </div>
+
+  @if (loading()) {
+    <!--
+      Nothing numeric while the answer of these filters is unknown: no zero, no placeholder row, no total.
+    -->
+    <p class="loading-text" data-testid="tax-discount-loading">
+      Cargando el reporte de impuestos y descuentos...
+    </p>
+  } @else if (error(); as err) {
+    <div class="error-state" data-testid="tax-discount-error">
+      <mat-icon fontIcon="error" />
+      <p>{{ err }}</p>
+      <button mat-stroked-button type="button" data-testid="retry-tax-discount" (click)="retry()">
+        Reintentar
+      </button>
+    </div>
+  } @else if (report(); as answer) {
+    <section class="tax-buckets" data-testid="tax-buckets">
+      <h2 class="section-title">Impuesto por código y tasa</h2>
+      <p class="muted range-caption">
+        Rango: {{ answer.from ?? 'sin límite' }} — {{ answer.to ?? 'sin límite' }}
+      </p>
+
+      @if (taxBuckets().length > 0) {
+        <div class="table-wrapper">
+          <table class="buckets-table">
+            <thead>
+              <tr>
+                <th scope="col">Tienda</th>
+                <th scope="col">Código</th>
+                <th scope="col">Tasa</th>
+                <th scope="col">Líneas</th>
+                <th scope="col">Base</th>
+                <th scope="col">Impuesto</th>
+                <th scope="col">Total</th>
+                <th scope="col">Descuento</th>
+                <th scope="col">Promoción</th>
+                <th scope="col">Sin promoción</th>
+                <th scope="col">Canceladas</th>
+              </tr>
+            </thead>
+            <tbody>
+              <!--
+                Every money cell prints through `money` with **its own** bucket currency, and every figure is a
+                field of the answer. A zero-rate bucket is a row like any other: `NA`, `TASA_0` and `EXENTO`
+                charged nothing and that is exactly what a reader needs to see.
+              -->
+              @for (
+                bucket of taxBuckets();
+                track bucket.currency + bucket.storeId + bucket.taxCode + bucket.taxRate
+              ) {
+                <tr data-testid="tax-bucket-row">
+                  <td data-testid="row-store">{{ storeLabel(bucket) }} · {{ bucket.currency }}</td>
+                  <td data-testid="row-code">{{ bucket.taxCode }}</td>
+                  <!--
+                    The rate is a fraction on the wire (`0.16`) and is printed as a percentage **from the row**:
+                    the rate is part of the bucket's identity, so a constant would print a rate nobody applied.
+                  -->
+                  <td data-testid="row-rate">{{ bucket.taxRate | percent: '1.0-2' }}</td>
+                  <td>{{ bucket.lineCount }}</td>
+                  <td data-testid="row-base">{{ bucket.base | money: bucket.currency }}</td>
+                  <td data-testid="row-tax">{{ bucket.taxAmount | money: bucket.currency }}</td>
+                  <td data-testid="row-total">{{ bucket.totalAmount | money: bucket.currency }}</td>
+                  <td data-testid="row-discount">
+                    {{ bucket.discountTotal | money: bucket.currency }}
+                  </td>
+                  <td data-testid="row-promotion-discount">
+                    {{ bucket.promotionDiscountTotal | money: bucket.currency }}
+                  </td>
+                  <td data-testid="row-unexplained-discount">
+                    {{ bucket.unexplainedDiscountTotal | money: bucket.currency }}
+                  </td>
+                  <!--
+                    The cancelled lines are **beside** the money, never inside it (`S7`): a cancelled line did
+                    not sell, keeps its amounts — its discount included — inside the document's totals, and
+                    stating the difference is what lets this report be reconciled against the document-based
+                    ones. The discount is stated apart and never added to the bucket's own figure.
+                  -->
+                  <td class="cancelled-cell" data-testid="row-cancelled">
+                    <span class="cancelled-count">
+                      {{ bucket.cancelledLines.lineCount }} líneas
+                    </span>
+                    <span
+                      >Descuento
+                      {{ bucket.cancelledLines.discountTotal | money: bucket.currency }}</span
+                    >
+                    <span
+                      >Impuesto {{ bucket.cancelledLines.taxAmount | money: bucket.currency }}</span
+                    >
+                    <span
+                      >Total {{ bucket.cancelledLines.totalAmount | money: bucket.currency }}</span
+                    >
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      } @else {
+        <p class="empty-state" data-testid="tax-discount-empty">
+          El período no tiene ventas completadas: no hay impuestos ni descuentos que mostrar.
+        </p>
+      }
+    </section>
+
+    <section class="tax-totals" data-testid="tax-totals">
+      <!--
+        One card per currency, exactly as the answer states it: two currencies are never added together, and the
+        screen never folds these figures out of the buckets above.
+      -->
+      <h2 class="section-title">Totales por moneda (toda la empresa)</h2>
+
+      @if (taxTotals().length > 0) {
+        <div class="totals-grid">
+          @for (total of taxTotals(); track total.currency) {
+            <mat-card appearance="outlined" class="total-card" data-testid="total-card">
+              <mat-card-header>
+                <mat-card-title>{{ total.currency }}</mat-card-title>
+                <mat-card-subtitle>
+                  {{ total.orderCount }} tickets · {{ total.lineCount }} líneas
+                </mat-card-subtitle>
+              </mat-card-header>
+
+              <mat-card-content>
+                <dl class="money-parts">
+                  <dt>Base</dt>
+                  <dd>{{ total.base | money: total.currency }}</dd>
+
+                  <dt>Impuesto</dt>
+                  <dd>{{ total.taxAmount | money: total.currency }}</dd>
+
+                  <dt>Total</dt>
+                  <dd>{{ total.totalAmount | money: total.currency }}</dd>
+
+                  <dt>Descuento</dt>
+                  <dd>{{ total.discountTotal | money: total.currency }}</dd>
+
+                  <dt>Explicado por promoción</dt>
+                  <dd>{{ total.promotionDiscountTotal | money: total.currency }}</dd>
+
+                  <dt>Sin promoción</dt>
+                  <dd>{{ total.unexplainedDiscountTotal | money: total.currency }}</dd>
+
+                  <!-- The cancelled lines are stated apart here too, never added to the money above. -->
+                  <dt>Líneas canceladas</dt>
+                  <dd data-testid="total-cancelled">
+                    {{ total.cancelledLines.lineCount }} líneas · desc.
+                    {{ total.cancelledLines.discountTotal | money: total.currency }} · total
+                    {{ total.cancelledLines.totalAmount | money: total.currency }}
+                  </dd>
+                </dl>
+              </mat-card-content>
+            </mat-card>
+          }
+        </div>
+      } @else {
+        <p class="muted" data-testid="totals-empty">
+          El rango no tiene ventas completadas: no hay totales que mostrar.
+        </p>
+      }
+    </section>
+
+    <section class="discounts" data-testid="tax-discounts">
+      <!--
+        The discount cost per store, from its own statement at the grain a promotion is asked about. The two
+        line counts are on the row because a large promotional spend and one deeply discounted sale cost the
+        same and are not the same fact, and the cancelled half is stated **beside** the sold one and never added
+        to it: cancelling writes only `status`, so the cancelled lines keep their discount inside the document's
+        `discount_total`, and the sold half plus the cancelled half is what that document holds.
+      -->
+      <h2 class="section-title">Costo de los descuentos por tienda</h2>
+
+      @if (discounts().length > 0) {
+        <div class="table-wrapper">
+          <table class="buckets-table">
+            <thead>
+              <tr>
+                <th scope="col">Tienda</th>
+                <th scope="col">Descuento total</th>
+                <th scope="col">Explicado por promoción</th>
+                <th scope="col">Sin promoción</th>
+                <th scope="col">Cancelado</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (row of discounts(); track row.currency + row.storeId) {
+                <tr data-testid="discount-row">
+                  <td>{{ storeLabel(row) }} · {{ row.currency }}</td>
+                  <td data-testid="discount-total">
+                    {{ row.discountTotal | money: row.currency }}
+                  </td>
+                  <td data-testid="discount-promotion">
+                    {{ row.promotionDiscountTotal | money: row.currency }} ·
+                    {{ row.promotionLineCount }} líneas
+                  </td>
+                  <td data-testid="discount-unexplained">
+                    {{ row.unexplainedDiscountTotal | money: row.currency }} ·
+                    {{ row.otherLineCount }} líneas
+                  </td>
+                  <!-- Never folded into `discountTotal`: the two are two answers and their sum is the document's. -->
+                  <td data-testid="discount-cancelled">
+                    {{ row.cancelledDiscountTotal | money: row.currency }} ·
+                    {{ row.cancelledLineCount }} líneas
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      } @else {
+        <p class="muted" data-testid="discounts-empty">El rango no tiene descuentos que mostrar.</p>
+      }
+    </section>
+  } @else {
+    <p class="muted" data-testid="tax-discount-no-company">
+      Elegí una empresa para ver el reporte de impuestos y descuentos.
+    </p>
+  }
+</div>
