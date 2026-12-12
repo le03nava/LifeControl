@@ -5,10 +5,12 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -313,6 +315,67 @@ class CompanyControllerTest {
                             .contentType(MediaType.APPLICATION_JSON)
                             .content(objectMapper.writeValueAsString(invalidRequest)))
                     .andExpect(status().isBadRequest());
+        }
+    }
+
+    @Nested
+    @DisplayName("S2 — CompanyRequest refuses an RFC the authority refuses")
+    class RfcRefusalTests {
+
+        @Test
+        @DisplayName("createCompany - an RFC ending in Z is a 400 that names rfc, and no company is written")
+        void createCompany_RfcEndingInZ_Returns400NamingRfc() throws Exception {
+            var refusedRequest = new CompanyRequest(
+                    "1",
+                    "Refused RFC Co",
+                    1,
+                    "Razon Social Test SA de CV",
+                    "GOML850101XXZ",
+                    null,
+                    null,
+                    null,
+                    true,
+                    null,
+                    "MXN",
+                    null,
+                    null);
+
+            mockMvc.perform(post("/api/companies")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(refusedRequest)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.status").value(400))
+                    .andExpect(jsonPath("$.message").value("Validation failed"))
+                    .andExpect(jsonPath("$.errors.rfc").exists());
+
+            verify(companyService, never()).createCompany(any());
+        }
+
+        @Test
+        @DisplayName("updateCompany - the same value is refused on edit, so a stored company is never rewritten")
+        void updateCompany_RfcEndingInZ_Returns400NamingRfc() throws Exception {
+            var refusedRequest = new CompanyRequest(
+                    "1",
+                    "Refused RFC Co",
+                    1,
+                    "Razon Social Test SA de CV",
+                    "GOML850101XXZ",
+                    null,
+                    null,
+                    null,
+                    true,
+                    null,
+                    "MXN",
+                    null,
+                    null);
+
+            mockMvc.perform(put("/api/companies/{id}", testCompanyId)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(refusedRequest)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors.rfc").exists());
+
+            verify(companyService, never()).updateCompany(any(), any());
         }
     }
 
