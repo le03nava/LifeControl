@@ -1,6 +1,6 @@
 import { Routes } from '@angular/router';
 import { keycloakRoleGuard } from '@core/guards/auth-keycloak-guard';
-import { CLIENT_ID, LC_ADMIN, TAX_RATE_ROLES } from '@core/security/roles';
+import { CLIENT_ID, SALES_REPORT_ROLES, TAX_RATE_ROLES } from '@core/security/roles';
 import { Home } from '@features/home/home';
 
 export const routes: Routes = [
@@ -63,16 +63,20 @@ export const routes: Routes = [
     data: { roles: TAX_RATE_ROLES, clientId: CLIENT_ID },
   },
   {
-    // The audit trail's read surface, admin-only like the endpoint itself
-    // (`GET /api/activity-logs` is `hasRole('lc-admin')`). The gate is here, on the
-    // parent, in the **client-role** shape: `keycloakRoleGuard` resolves `roles`
-    // from `resource_access[clientId]`, so a direct URL is refused for every other
-    // role. The realm-role `{ role: 'admin' }` form would refuse every real
-    // administrator instead.
+    // The sales reports' read surface — the period cut and the report by item. The gate is here, on the
+    // parent, in the **client-role** shape: `keycloakRoleGuard` resolves `roles` from `resource_access[clientId]`,
+    // so a direct URL is refused for every other role. The realm-role `{ role: 'admin' }` form would refuse every
+    // real administrator instead.
+    //
+    // It admits `lc-admin` **and** `lc-sales`, the pair the sales-report endpoints carry
+    // (`hasAnyRole('lc-admin','lc-sales')`), because the parent gate being `lc-admin` only was the gap `L6` of
+    // `odd/tasks/sales-report-period-cut.md` named and `S10` of `odd/tasks/sales-report-by-item.md` closed on
+    // 2026-12-11. The one child narrower than this gate is the audit trail: its endpoint is
+    // `hasRole('lc-admin')`, so a sales caller reaches the route and the read answers 403.
     path: 'reports',
     loadChildren: () => import('@features/reports/reports.routes').then((m) => m.reportsRoutes),
     canActivate: [keycloakRoleGuard],
-    data: { roles: [LC_ADMIN], clientId: CLIENT_ID },
+    data: { roles: SALES_REPORT_ROLES, clientId: CLIENT_ID },
   },
   {
     path: 'profile',

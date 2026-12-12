@@ -89,6 +89,17 @@ export const TAX_RATE_ROLES = [LC_ADMIN, LC_TAX];
 export const VARIANT_ROLES = [LC_ADMIN, LC_SALES];
 
 /**
+ * Roles allowed to reach the sales reports: the period cut (`/reports/sales-cut`) and the report by item
+ * (`/reports/by-item`).
+ *
+ * Mirrors the `@PreAuthorize` set of every endpoint in `SalesPeriodCutController`, which gate on
+ * `hasAnyRole('lc-admin','lc-sales')`. This is the **parent** `/reports` route's gate, so unlike
+ * {@link VARIANT_ROLES} — a different endpoint family that happens to name the same pair — its consumer is the
+ * whole `/reports` subtree, the audit trail included. A flat allow-list, not a role hierarchy.
+ */
+export const SALES_REPORT_ROLES = [LC_ADMIN, LC_SALES];
+
+/**
  * Roles allowed to create, edit, disable or re-enable a store sub-entity
  * (area, zone, location).
  *
