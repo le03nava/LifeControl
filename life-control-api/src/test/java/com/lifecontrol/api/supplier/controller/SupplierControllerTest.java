@@ -4,6 +4,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -300,6 +301,57 @@ class SupplierControllerTest {
                             .content(objectMapper.writeValueAsString(testSupplierRequest)))
                     .andExpect(status().isConflict())
                     .andExpect(jsonPath("$.message").value("Supplier with RFC 'XAXX010101000' already exists"));
+        }
+    }
+
+    @Nested
+    @DisplayName("S2 — SupplierRequest refuses an RFC the authority refuses")
+    class RfcRefusalTests {
+
+        @Test
+        @DisplayName("createSupplier - an RFC ending in Z is a 400 that names rfc, and no supplier is written")
+        void createSupplier_RfcEndingInZ_Returns400NamingRfc() throws Exception {
+            var refusedRequest = new SupplierRequest(
+                    "Test Supplier",
+                    "Test Razon Social SA de CV",
+                    "GOML850101XXZ",
+                    "test@supplier.com",
+                    "+1234567890",
+                    "INT-001",
+                    null,
+                    true);
+
+            mockMvc.perform(post(BASE_URL, companyId)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(refusedRequest)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.status").value(400))
+                    .andExpect(jsonPath("$.message").value("Validation failed"))
+                    .andExpect(jsonPath("$.errors.rfc").exists());
+
+            verify(supplierService, never()).createSupplier(any(), any());
+        }
+
+        @Test
+        @DisplayName("updateSupplier - the same value is refused on edit")
+        void updateSupplier_RfcEndingInZ_Returns400NamingRfc() throws Exception {
+            var refusedRequest = new SupplierRequest(
+                    "Test Supplier",
+                    "Test Razon Social SA de CV",
+                    "GOML850101XXZ",
+                    "test@supplier.com",
+                    "+1234567890",
+                    "INT-001",
+                    null,
+                    true);
+
+            mockMvc.perform(put(BASE_URL + "/{id}", companyId, testSupplierId)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(refusedRequest)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errors.rfc").exists());
+
+            verify(supplierService, never()).updateSupplier(any(), any(), any());
         }
     }
 
