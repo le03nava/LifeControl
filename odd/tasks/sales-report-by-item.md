@@ -99,11 +99,11 @@ migration, no column and no change to any table those reports read.
 
 | # | Task | Spec | Route | Commit |
 | --- | --- | --- | --- | --- |
-| T1 | Response DTOs: bucket with money, margin and `cancelledLines`; totals per currency; response envelope | S1 S3 S4 S5 | inline | `c9fd502b` |
-| T2 | `SalesReportService.byItem` over four statements, behind `@Transactional(readOnly = true)` and `verifyCompanyAccess` | S3 S4 S5 S6 | inline | `c9fd502b` |
-| T3 | `GET /sales-reports/by-item` in `SalesPeriodCutController` under `lc-admin`/`lc-sales` | S1 S2 | inline | `c9fd502b` |
-| T4 | Integration test on real Postgres: buckets, cancelled lines, margin with and without a cost, currency separation, inverted range, reconciliation against the period cut | S4 S5 S6 S7 | inline | `c9fd502b` |
-| T5 | Static gates (`spotlessCheck`, `spotbugsMain`) and the focused suite | — | inline | `c9fd502b` |
+| T1 | Response DTOs: bucket with money, margin and `cancelledLines`; totals per currency; response envelope | S1 S3 S4 S5 | inline | slice 1 |
+| T2 | `SalesReportService.byItem` over four statements, behind `@Transactional(readOnly = true)` and `verifyCompanyAccess` | S3 S4 S5 S6 | inline | slice 1 |
+| T3 | `GET /sales-reports/by-item` in `SalesPeriodCutController` under `lc-admin`/`lc-sales` | S1 S2 | inline | slice 1 |
+| T4 | Integration test on real Postgres: buckets, cancelled lines, margin with and without a cost, currency separation, inverted range, reconciliation against the period cut | S4 S5 S6 S7 | inline | slice 1 |
+| T5 | Static gates (`spotlessCheck`, `spotbugsMain`) and the focused suite | — | inline | slice 1 |
 | T6 | Screen under `/reports` with its tests | S1 S9 | pending (slice 2) | |
 | T7 | `/reports` gate: close `L6` or accept it a second time | S10 | pending (slice 2) | |
 | T8 | `AGENTS.md` section and the record's closing evidence | S9 | pending (slice 2) | |
@@ -158,7 +158,7 @@ are facts about the schema, not typos:
 The full suite is not run here: `T5` declares the focused suite and the static gates, and `api-ci.yml` is what
 runs `./gradlew test` over the module.
 
-`L8` — The slice boundary, measured after `c9fd502b`: the API slice is **1,575 authored lines** in one commit
+`L8` — The slice boundary, measured after the API slice landed: the API slice is **1,575 authored lines** in one commit
 (four DTOs, `SalesReportService.byItem` and its helpers, the controller mapping, the 13-case suite, and this
 record), well past the ~400-line review budget `CONTRIBUTING.md` §3 states. The boundary is the one `S9`
 declared before the work started — the API and the screen — and it is not moved after the fact: the count is
