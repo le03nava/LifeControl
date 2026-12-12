@@ -104,9 +104,9 @@ migration, no column and no change to any table those reports read.
 | T3 | `GET /sales-reports/by-item` in `SalesPeriodCutController` under `lc-admin`/`lc-sales` | S1 S2 | inline | `c9fd502b` |
 | T4 | Integration test on real Postgres: buckets, cancelled lines, margin with and without a cost, currency separation, inverted range, reconciliation against the period cut | S4 S5 S6 S7 | inline | `c9fd502b` |
 | T5 | Static gates (`spotlessCheck`, `spotbugsMain`) and the focused suite | — | inline | `c9fd502b` |
-| T6 | Screen under `/reports` with its tests | S1 S9 | subagent `gentle-ai-worker` | `c2` |
-| T7 | `/reports` gate: close `L6` or accept it a second time | S10 | subagent `gentle-ai-worker` | `c2` |
-| T8 | `AGENTS.md` section and the record's closing evidence | S9 | subagent `gentle-ai-worker` | `c2` |
+| T6 | Screen under `/reports` with its tests | S1 S9 | subagent `gentle-ai-worker` | `734de105` |
+| T7 | `/reports` gate: close `L6` or accept it a second time | S10 | subagent `gentle-ai-worker` | `734de105` |
+| T8 | `AGENTS.md` section and the record's closing evidence | S9 | subagent `gentle-ai-worker` | `734de105` |
 
 ## Log
 
