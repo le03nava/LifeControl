@@ -4,6 +4,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -73,7 +74,7 @@ class CustomerControllerTest {
                 "Juan Pérez",
                 "juan@example.com",
                 "+525512345678",
-                "PEGJ800101ABC",
+                "PEGJ800101ABA",
                 "TIENDA",
                 true,
                 null,
@@ -90,7 +91,7 @@ class CustomerControllerTest {
                 "Juan Pérez",
                 "juan@example.com",
                 "+525512345678",
-                "PEGJ800101ABC",
+                "PEGJ800101ABA",
                 "TIENDA",
                 true,
                 null,
@@ -236,6 +237,65 @@ class CustomerControllerTest {
                     .andExpect(jsonPath("$.errors.name").exists())
                     .andExpect(jsonPath("$.errors.salesChannel").exists())
                     .andExpect(jsonPath("$.timestamp").exists());
+        }
+    }
+
+    @Nested
+    @DisplayName("S2 — CustomerRequest refuses an RFC the authority refuses")
+    class RfcRefusalTests {
+
+        @Test
+        @DisplayName("createCustomer - an RFC ending in Z is a 400 that names rfc, and no customer is written")
+        void createCustomer_RfcEndingInZ_Returns400NamingRfc() throws Exception {
+            var refusedRequest = new CustomerRequest(
+                    "Juan Pérez",
+                    "juan@example.com",
+                    "+525512345678",
+                    "GOML850101XXZ",
+                    "TIENDA",
+                    true,
+                    "Gómez López Juan",
+                    "605",
+                    null,
+                    "01000",
+                    null,
+                    null,
+                    "G03");
+
+            mockMvc.perform(post("/api/customers")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(refusedRequest)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.status").value(400))
+                    .andExpect(jsonPath("$.message").value("Validation failed"))
+                    .andExpect(jsonPath("$.errors.rfc").exists());
+
+            verify(customerService, never()).createCustomer(any());
+        }
+
+        @Test
+        @DisplayName("the same customer ending in A is created, so the refusal is the last position alone")
+        void createCustomer_RfcEndingInA_IsAccepted() throws Exception {
+            when(customerService.createCustomer(any(CustomerRequest.class))).thenReturn(testCustomerResponse);
+            var acceptedRequest = new CustomerRequest(
+                    "Juan Pérez",
+                    "juan@example.com",
+                    "+525512345678",
+                    "GOML850101XXA",
+                    "TIENDA",
+                    true,
+                    "Gómez López Juan",
+                    "605",
+                    null,
+                    "01000",
+                    null,
+                    null,
+                    "G03");
+
+            mockMvc.perform(post("/api/customers")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(acceptedRequest)))
+                    .andExpect(status().isCreated());
         }
     }
 

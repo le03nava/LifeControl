@@ -29,11 +29,13 @@ import { fiscalProfileCompleteValidator } from '../../validation/fiscal-profile-
 /**
  * The shape of an RFC, which is all this screen checks (`S6`: the server already validates it).
  *
- * It is `RFCValidator.RFC_PATTERN` — three or four letters (Ñ and `&` are valid RFC characters), six digits,
- * three alphanumerics — and it is a copy for one reason only: a typo caught in the field is cheaper than a 400
- * round trip. The authority on the shape is the API, not this constant.
+ * It is `RFCValidator.RFC_PATTERN` — three or four letters (Ñ and `&` are valid RFC characters), six digits, and
+ * three homoclave characters whose last one is a digit or `A` — and it is a copy for one reason only: a typo caught
+ * in the field is cheaper than a 400 round trip. The authority on the shape is the API, not this constant, so a copy
+ * that accepts what the boundary refuses is the one drift worth avoiding: the last position is tightened here for
+ * the same reason it is tightened there (`CFDI40143`, "Un RFC solamente puede terminar con un dígito o la letra A").
  */
-const RFC_PATTERN = /^[A-ZÑ&]{3,4}\d{6}[A-Za-z0-9]{3}$/;
+const RFC_PATTERN = /^[A-ZÑ&]{3,4}\d{6}[A-Za-z0-9]{2}[0-9A]$/;
 
 /** The five digits `CustomerRequest.fiscalZipCode` declares with `@Pattern("\\d{5}")`. Blank stays valid. */
 const FISCAL_ZIP_CODE_PATTERN = /^\d{5}$/;

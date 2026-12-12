@@ -526,7 +526,7 @@ public ResponseEntity<CompanyResponse> createCompany(@Valid @RequestBody Company
 
 ### Custom Validator: @ValidRFC
 
-Validates Mexican RFC format (3-4 letters + 6 digits + 3 alphanumeric). Accepts `null` — pair with `@NotBlank` for required fields.
+Validates Mexican RFC format (3-4 letters + 6 digits + 3 homoclave characters). The homoclave's **last** character must be a digit or the letter `A`: the stamping authority refuses anything else with `CFDI40143`, so the boundary refuses it before the document is prepared. Accepts `null` — pair with `@NotBlank` for required fields.
 
 ---
 
