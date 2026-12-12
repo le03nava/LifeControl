@@ -59,7 +59,7 @@ describe('CustomerForm', () => {
       phone: new FormControl('', { nonNullable: true }),
       rfc: new FormControl('', {
         nonNullable: true,
-        validators: [Validators.pattern(/^[A-ZÑ&]{3,4}\d{6}[A-Za-z0-9]{3}$/)],
+        validators: [Validators.pattern(/^[A-ZÑ&]{3,4}\d{6}[A-Za-z0-9]{2}[0-9A]$/)],
       }),
       salesChannel: new FormControl('', { nonNullable: true, validators: [Validators.required] }),
       enabled: new FormControl(true, { nonNullable: true }),
