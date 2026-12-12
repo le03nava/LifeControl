@@ -182,14 +182,18 @@ export class Header implements OnInit {
       });
     }
 
-    // Reportes is the audit trail: a read-only screen over `GET /api/activity-logs`,
-    // which is `hasRole('lc-admin')`, so the entry is offered to the same one role the
-    // route and the endpoint admit. Appended last so the entries above keep their
-    // pinned order, and its `id` is the next unused one after Recursos Humanos.
-    if (this.isAdmin()) {
+    // Reportes is the reports subtree, and the entry is offered to the two roles its parent route gate names —
+    // `SALES_REPORT_ROLES` (`['lc-admin','lc-sales']`, `S10` of `odd/tasks/sales-report-by-item.md`). Its
+    // destination is not the same for both, because the default child is the audit trail
+    // (`GET /api/activity-logs`, `hasRole('lc-admin')`): an admin gets `/reports`, and a caller who cannot read
+    // the audit trail gets `/reports/sales-cut`, since `/reports` would open a screen whose read answers 403 —
+    // a menu entry that promises a screen the caller cannot read is the defect this entry exists to prevent.
+    // Appended when it landed, so nothing above it moved, and its `id` is the next unused one after Recursos
+    // Humanos.
+    if (this.isAdmin() || this.isSalesRole()) {
       menuItems.push({
         id: '10',
-        routeLink: '/reports',
+        routeLink: this.isAdmin() ? '/reports' : '/reports/sales-cut',
         textLink: 'Reportes',
         icon: 'assessment',
       });
@@ -224,18 +228,34 @@ export class Header implements OnInit {
       });
     }
 
-    // Corte de ventas es el segundo reporte de la familia de Reportes: el corte de un rango por tienda y forma
-    // de pago, de sólo lectura (`S9` de `odd/tasks/sales-report-period-cut.md`). Se ofrece al mismo rol que la
-    // entrada Reportes porque la ruta padre `/reports` está gateada en `lc-admin`: ofrecerlo a `lc-sales`
-    // prometería una pantalla que el router manda a `/unauthorized`, aunque el endpoint acepte ese rol. Se agrega
-    // al final para no mover ninguna entrada existente, con el siguiente id libre después de Clientes, y
-    // `summarize` no lo usa ningún vecino: `assessment` es de Reportes.
-    if (this.isAdmin()) {
+    // Corte de ventas is the first of the reports under Reportes: the read-only cut of a range by store and
+    // payment method (`S9` of `odd/tasks/sales-report-period-cut.md`). It is offered to the same pair the entry
+    // above takes — `lc-admin` and `lc-sales` — because the parent `/reports` gate is `SALES_REPORT_ROLES` and
+    // the cut's endpoint always admitted that pair; the parent gate being `lc-admin` only was the reason this
+    // entry used to be admin-only, and that reason no longer holds (`S10` of
+    // `odd/tasks/sales-report-by-item.md`). Appended when it landed, so nothing above it moved, with the next id
+    // free after Clientes, and `summarize` is not the icon of any neighbour: `assessment` belongs to Reportes.
+    if (this.isAdmin() || this.isSalesRole()) {
       menuItems.push({
         id: '13',
         routeLink: '/reports/sales-cut',
         textLink: 'Corte de ventas',
         icon: 'summarize',
+      });
+    }
+
+    // Ventas por ítem is the second report under Reportes: what each variant sold, what it left and the margin
+    // where the ledger froze a cost (`S1` of `odd/tasks/sales-report-by-item.md`). Offered to the same pair as
+    // the two entries above, because the parent gate is `SALES_REPORT_ROLES` and the endpoint is
+    // `hasAnyRole('lc-admin','lc-sales')` — the two signals that already exist, not a new one. Appended at the
+    // end so no existing entry moves, with the next free id after Corte de ventas, and `table_chart` is not the
+    // icon of any neighbour: `assessment` belongs to Reportes and `summarize` to Corte de ventas.
+    if (this.isAdmin() || this.isSalesRole()) {
+      menuItems.push({
+        id: '14',
+        routeLink: '/reports/by-item',
+        textLink: 'Ventas por ítem',
+        icon: 'table_chart',
       });
     }
 

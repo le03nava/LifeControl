@@ -8,8 +8,8 @@ cancelled lines of each bucket stated beside the money instead of silently in or
 (`sales_order_items`), the frozen cost the ledger already wrote (`stock_allocation`), and the three rulings the
 period cut left open: a cancelled line is excluded and counted, the margin is the ledger's `COST_OF_SALES`
 definition and nothing else, and the date axis is the document's. **Both slices exist** (`T1`–`T8`): the API and
-the screen under `/reports/by-item` with its tests. What remains is not a spec of this record: the `Reportes`
-menu entry still offers the sales cut only to an admin (`header.ts`), a menu decision taken apart, not a gate.
+the screen under `/reports/by-item` with its tests, and the `Reportes` menu offers both sales screens to the pair
+the route admits. Nothing in the unit is open.
 **Risk**: item 3 (shared contracts) — the endpoint lands in the existing `salesreport` package and adds no
 migration, no column and no change to any table those reports read.
 
@@ -192,3 +192,15 @@ offers the sales cut to an admin only, and none offers `/reports/by-item`, so a 
 screens by URL. The menu is a decision of its own in this tree, not a consequence of a route gate, and
 `header.spec.ts` pins the current behaviour — so it is named as the next decision instead of changed under this
 unit.
+
+`L11` — The human decided on 2026-12-12 that the `Reportes` menu opens to sales, and the change landed on the
+same branch. Entries `'10'` (`Reportes`) and `'13'` (`Corte de ventas`) now admit `lc-admin` and `lc-sales`, and
+`'14'` (`Ventas por ítem`, `/reports/by-item`) is appended for the same pair. `Reportes` keeps **one** entry with
+two destinations, because its default child is the audit trail and the audit trail is `hasRole('lc-admin')`:
+`/reports` for an admin, `/reports/sales-cut` for a caller who cannot read it, since `/reports` would open a
+screen whose read answers 403 — the same dead end the entry's own comment exists to prevent. Consequence worth
+naming: for a `lc-sales` caller `Reportes` and `Corte de ventas` share a destination, which is redundant but not
+wrong; re-pointing `Reportes` at `/reports/by-item` or renaming it for that caller is a product shape left open.
+Evidence: `header.spec.ts` RED first (11 failed / 82 passed of 93, exactly the changed assertions), GREEN 93
+passed; `npx ng test --watch=false --include='src/features/reports/**/*.spec.ts'` 43 passed;
+`--include='src/app/app.routes.spec.ts'` 15 passed; `npm run lint` clean.
