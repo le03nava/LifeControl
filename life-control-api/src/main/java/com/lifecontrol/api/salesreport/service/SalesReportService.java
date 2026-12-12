@@ -1,6 +1,10 @@
 package com.lifecontrol.api.salesreport.service;
 
 import com.lifecontrol.api.common.auth.CurrentUserContext;
+import com.lifecontrol.api.salesreport.dto.SalesByItemBucketResponse;
+import com.lifecontrol.api.salesreport.dto.SalesByItemCancelledLinesResponse;
+import com.lifecontrol.api.salesreport.dto.SalesByItemResponse;
+import com.lifecontrol.api.salesreport.dto.SalesByItemTotalsResponse;
 import com.lifecontrol.api.salesreport.dto.SalesPeriodCutBucketResponse;
 import com.lifecontrol.api.salesreport.dto.SalesPeriodCutPaymentResponse;
 import com.lifecontrol.api.salesreport.dto.SalesPeriodCutResponse;
@@ -22,8 +26,19 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * The read-only period cut of {@code odd/tasks/sales-report-period-cut.md}: how much a company took in a period,
- * on how many tickets, with how much discount and tax, per store and per currency — and how it was paid.
+ * The read-only sales reports of this package: the period cut of {@code odd/tasks/sales-report-period-cut.md} —
+ * how much a company took in a period, on how many tickets, with how much discount and tax, per store and per
+ * currency, and how it was paid — and the report by item of {@code odd/tasks/sales-report-by-item.md} — what
+ * actually sold of each variant, with the margin the ledger froze and the lines that were cancelled beside it.
+ *
+ * <h2>The second report reads a different grain of the same tree</h2>
+ *
+ * <p>The period cut reads the <b>document's</b> own parts, because the question is how much the store took. The
+ * report by item reads the <b>line's</b> parts, because the question is what sold, and the two are not a
+ * restatement of each other: a document's breakdown is written from its {@code enabled} lines with no
+ * {@code status} predicate, so a cancelled line stays inside the document and outside the sale, and the report
+ * states that difference as its own figures instead of hiding it. The margin adds a third authority, the frozen
+ * cost of {@code stock_allocation}, and the same rule holds: it is read, never recomputed.</p>
  *
  * <h2>Why native SQL and no model</h2>
  *
@@ -205,6 +220,133 @@ public class SalesReportService {
              ORDER BY o.status
             """;
 
+    /**
+     * One bucket per {@code (currency, store, variant)} over the completed orders of the range, with the sold
+     * half and the cancelled half of the same bucket <b>in the same row</b>.
+     *
+     * <p><b>Why the cancelled half is a {@code FILTER} and not a second statement.</b> A bucket whose only
+     * activity in the range was a cancelled line still exists, and it exists precisely because its cancelled
+     * figures are askable: a second statement keyed by the bucket would have to invent that row, and the two
+     * statements could then disagree about which buckets exist. Splitting one group by predicate keeps the
+     * identity — {@code (currency, store, variant)} — written once.</p>
+     *
+     * <p><b>Why {@code i.enabled} is in the {@code WHERE} and {@code i.status} is not.</b> A disabled line was
+     * removed from the document and is not part of either half; a cancelled one keeps {@code enabled = true} and
+     * keeps its money, which is exactly the half this row states beside the sold one. So {@code enabled} selects
+     * the rows and {@code status} only splits them.</p>
+     *
+     * <p><b>Why the names are the snapshots and never the catalog.</b> The snapshot is frozen per line and a
+     * variant can be renamed between two sales, so the bucket carries the name of its <b>most recent</b> line —
+     * the name the last sale of that variant used. A join to {@code products} would print today's name over a
+     * range that sold under another one.</p>
+     *
+     * <p>The store is <b>left-joined</b>, for the reason the period cut states: a store whose catalog row is odd
+     * still reports its money and carries a null name.</p>
+     */
+    private static final String ITEM_BUCKETS = """
+            SELECT btrim(o.currency) AS currency,
+                   o.company_store_id AS store_id,
+                   s.store_name AS store_name,
+                   i.product_variant_id AS variant_id,
+                   (array_agg(i.product_name_snapshot ORDER BY i.created_at DESC, i.id DESC))[1] AS product_name,
+                   (array_agg(i.variant_name_snapshot ORDER BY i.created_at DESC, i.id DESC))[1] AS variant_name,
+                   count(DISTINCT o.id) FILTER (WHERE i.status <> 'CANCELLED') AS order_count,
+                   count(*) FILTER (WHERE i.status <> 'CANCELLED') AS line_count,
+                   coalesce(sum(i.quantity) FILTER (WHERE i.status <> 'CANCELLED'), 0) AS quantity,
+                   coalesce(sum(i.subtotal) FILTER (WHERE i.status <> 'CANCELLED'), 0) AS subtotal,
+                   coalesce(sum(i.discount_applied) FILTER (WHERE i.status <> 'CANCELLED'), 0)
+                       AS discount_total,
+                   coalesce(sum(i.tax_amount) FILTER (WHERE i.status <> 'CANCELLED'), 0) AS tax_total,
+                   coalesce(sum(i.final_price) FILTER (WHERE i.status <> 'CANCELLED'), 0) AS total_amount,
+                   count(*) FILTER (WHERE i.status = 'CANCELLED') AS cancelled_line_count,
+                   coalesce(sum(i.subtotal) FILTER (WHERE i.status = 'CANCELLED'), 0)
+                       AS cancelled_subtotal,
+                   coalesce(sum(i.tax_amount) FILTER (WHERE i.status = 'CANCELLED'), 0)
+                       AS cancelled_tax_total,
+                   coalesce(sum(i.final_price) FILTER (WHERE i.status = 'CANCELLED'), 0)
+                       AS cancelled_total_amount
+              FROM sales_order_items i
+              JOIN sales_orders o ON o.company_id = ? AND o.id = i.sales_order_id
+              LEFT JOIN company_stores s ON s.company_id = o.company_id AND s.id = o.company_store_id
+             WHERE o.status = 'COMPLETED'
+               AND o.order_date >= ? AND o.order_date < ?
+               AND i.enabled
+             GROUP BY btrim(o.currency), o.company_store_id, s.store_name, i.product_variant_id
+             ORDER BY btrim(o.currency), s.store_name, o.company_store_id, i.product_variant_id
+            """;
+
+    /**
+     * One total per currency over the same lines, as its <b>own</b> statement.
+     *
+     * <p>Never a fold of {@link #ITEM_BUCKETS}: folding would turn a bucket-level defect into the total, and the
+     * contract is that the two must be able to disagree. The predicates are the same on purpose, so they agree
+     * today and the agreement is checkable, and the {@code FILTER} split is the same for the same reason.</p>
+     */
+    private static final String ITEM_TOTALS = """
+            SELECT btrim(o.currency) AS currency,
+                   count(DISTINCT o.id) FILTER (WHERE i.status <> 'CANCELLED') AS order_count,
+                   count(*) FILTER (WHERE i.status <> 'CANCELLED') AS line_count,
+                   coalesce(sum(i.quantity) FILTER (WHERE i.status <> 'CANCELLED'), 0) AS quantity,
+                   coalesce(sum(i.subtotal) FILTER (WHERE i.status <> 'CANCELLED'), 0) AS subtotal,
+                   coalesce(sum(i.discount_applied) FILTER (WHERE i.status <> 'CANCELLED'), 0)
+                       AS discount_total,
+                   coalesce(sum(i.tax_amount) FILTER (WHERE i.status <> 'CANCELLED'), 0) AS tax_total,
+                   coalesce(sum(i.final_price) FILTER (WHERE i.status <> 'CANCELLED'), 0) AS total_amount,
+                   count(*) FILTER (WHERE i.status = 'CANCELLED') AS cancelled_line_count,
+                   coalesce(sum(i.subtotal) FILTER (WHERE i.status = 'CANCELLED'), 0)
+                       AS cancelled_subtotal,
+                   coalesce(sum(i.tax_amount) FILTER (WHERE i.status = 'CANCELLED'), 0)
+                       AS cancelled_tax_total,
+                   coalesce(sum(i.final_price) FILTER (WHERE i.status = 'CANCELLED'), 0)
+                       AS cancelled_total_amount
+              FROM sales_order_items i
+              JOIN sales_orders o ON o.company_id = ? AND o.id = i.sales_order_id
+             WHERE o.status = 'COMPLETED'
+               AND o.order_date >= ? AND o.order_date < ?
+               AND i.enabled
+             GROUP BY btrim(o.currency)
+             ORDER BY btrim(o.currency)
+            """;
+
+    /**
+     * The cost the ledger froze for the sold lines of the range, per {@code (currency, store, variant)}.
+     *
+     * <p><b>This is the {@code COST_OF_SALES} definition, not a second one.</b> The allocation rows are the same
+     * ones {@code AccountingReportService} posts that entry from, reached from the line through its sale
+     * movement, so this report and {@code /accounting/gross-margin} cannot print two costs for one sale.</p>
+     *
+     * <p><b>Why the two predicates on the movement.</b> {@code uq_movement_source} is not one movement per line —
+     * it is {@code (source_type, source_id, movement_type, store_location_id, write_seq)} — so a line can carry
+     * several sale movements and a movement several allocations. Summing over all of them and dividing by the
+     * quantity they carried is the quantity-weighted mean the spec asks for, and it is the only mean that survives
+     * a sale that drained two layers at two costs. A reversal is not a cost of this sale, so it is excluded.</p>
+     *
+     * <p><b>Why a bucket with no row here gets {@code null} and not zero.</b> An order that never completed has no
+     * allocations at all — stock is booked by the charge — so an absent row is a real, frequent answer, and a zero
+     * would print a 100% margin nobody earned.</p>
+     */
+    private static final String ITEM_COST = """
+            SELECT btrim(o.currency) AS currency,
+                   o.company_store_id AS store_id,
+                   i.product_variant_id AS variant_id,
+                   sum(a.quantity * a.unit_cost) AS cost_amount,
+                   sum(a.quantity) AS costed_quantity
+              FROM sales_order_items i
+              JOIN sales_orders o ON o.company_id = ? AND o.id = i.sales_order_id
+              JOIN stock_movement m
+                ON m.company_id = o.company_id
+               AND m.source_type = 'SALES_ORDER_ITEM'
+               AND m.source_id = i.id
+               AND m.movement_type = 'SALE'
+               AND m.reverses_movement_id IS NULL
+              JOIN stock_allocation a ON a.company_id = o.company_id AND a.out_movement_id = m.id
+             WHERE o.status = 'COMPLETED'
+               AND o.order_date >= ? AND o.order_date < ?
+               AND i.enabled
+               AND i.status <> 'CANCELLED'
+             GROUP BY btrim(o.currency), o.company_store_id, i.product_variant_id
+            """;
+
     private final JdbcTemplate jdbc;
     private final CurrentUserContext currentUserContext;
 
@@ -294,6 +436,240 @@ public class SalesReportService {
     }
 
     /**
+     * The report by item of a range: what sold of each variant, per currency and store, with the margin where the
+     * ledger froze a cost and the cancelled lines beside the money.
+     *
+     * <p><b>Why this method is transactional, in the same words as the sibling.</b> Row-level security is
+     * installed into the database session by {@code TenantScopeJpaTransactionManager#doBegin}, and a
+     * {@code JdbcTemplate} statement inside that transaction reuses the bound connection and therefore inherits
+     * the scope. A statement <b>outside</b> a transaction borrows another pooled connection and reads with
+     * <b>no</b> scope — {@code ADR-0008} decision 9's failure: a report read that way comes back empty and looks
+     * like a period that sold nothing. {@code sales_order_items} carries no {@code company_id} and no policy of
+     * its own ({@code V68:33}), so the tenant enters through the join to {@code sales_orders} — and that join,
+     * like every statement here, is only bounded because the transaction bound it. The annotation is what makes
+     * the numbers true, and it is not an optimisation.</p>
+     *
+     * <p><b>Three statements, and why they are not one.</b> {@link #ITEM_BUCKETS} groups by
+     * {@code (currency, store, variant)} and {@link #ITEM_TOTALS} by {@code currency} alone, so a bucket-level
+     * defect shows as a disagreement between the two instead of silently becoming the total. {@link #ITEM_COST}
+     * is separate because it reads a different authority — the frozen allocations — keyed by the same identity;
+     * joining it into the buckets would multiply the money sums by the number of layers a sale drained, which is
+     * the defect the weighted mean exists to avoid. All three run in one read-only transaction, so they read one
+     * tenant and one snapshot.</p>
+     *
+     * @param companyId the company whose sales are read; another company's is a 403
+     * @param from the first business date of the range, inclusive, or {@code null} for an open start
+     * @param to the last business date of the range, inclusive, or {@code null} for an open end
+     * @return the whole range in one response — no pagination, because the payload is a bucket per variant and not
+     *     a list of documents
+     * @throws InvalidSalesReportRangeException when the end is before the start, naming both dates
+     */
+    @Transactional(readOnly = true)
+    public SalesByItemResponse byItem(UUID companyId, LocalDate from, LocalDate to) {
+        currentUserContext.verifyCompanyAccess(companyId);
+        var range = range(from, to);
+
+        var costs = itemCosts(companyId, range);
+
+        var buckets = jdbc.query(
+                ITEM_BUCKETS,
+                (result, index) -> {
+                    var key = new ItemBucketKey(
+                            result.getString("currency"),
+                            result.getObject("store_id", UUID.class),
+                            result.getObject("variant_id", UUID.class));
+                    var cost = costs.get(key);
+                    var quantity = result.getBigDecimal("quantity");
+                    var subtotal = result.getBigDecimal("subtotal");
+                    var discountTotal = result.getBigDecimal("discount_total");
+                    var costAmount = cost == null ? null : cost.amount();
+                    var costedQuantity = cost == null ? null : cost.quantity();
+                    var marginAmount = marginAmount(subtotal, discountTotal, costAmount);
+                    return new SalesByItemBucketResponse(
+                            key.currency(),
+                            key.storeId(),
+                            result.getString("store_name"),
+                            key.variantId(),
+                            result.getString("product_name"),
+                            result.getString("variant_name"),
+                            result.getLong("order_count"),
+                            result.getLong("line_count"),
+                            quantity,
+                            subtotal,
+                            discountTotal,
+                            result.getBigDecimal("tax_total"),
+                            result.getBigDecimal("total_amount"),
+                            costedQuantity(costedQuantity),
+                            uncostedQuantity(quantity, costedQuantity),
+                            costAmount,
+                            unitCost(costAmount, costedQuantity),
+                            marginAmount,
+                            marginRate(marginAmount, subtotal, discountTotal),
+                            cancelledLines(
+                                    result.getLong("cancelled_line_count"),
+                                    result.getBigDecimal("cancelled_subtotal"),
+                                    result.getBigDecimal("cancelled_tax_total"),
+                                    result.getBigDecimal("cancelled_total_amount")));
+                },
+                companyId,
+                range.from(),
+                range.toExclusive());
+
+        var currencyCosts = currencyCosts(costs);
+        var totals = jdbc.query(
+                ITEM_TOTALS,
+                (result, index) -> {
+                    var currency = result.getString("currency");
+                    var cost = currencyCosts.get(currency);
+                    var quantity = result.getBigDecimal("quantity");
+                    var subtotal = result.getBigDecimal("subtotal");
+                    var discountTotal = result.getBigDecimal("discount_total");
+                    var costAmount = cost == null ? null : cost.amount();
+                    var costedQuantity = cost == null ? null : cost.quantity();
+                    var marginAmount = marginAmount(subtotal, discountTotal, costAmount);
+                    return new SalesByItemTotalsResponse(
+                            currency,
+                            result.getLong("order_count"),
+                            result.getLong("line_count"),
+                            quantity,
+                            subtotal,
+                            discountTotal,
+                            result.getBigDecimal("tax_total"),
+                            result.getBigDecimal("total_amount"),
+                            costedQuantity(costedQuantity),
+                            uncostedQuantity(quantity, costedQuantity),
+                            costAmount,
+                            unitCost(costAmount, costedQuantity),
+                            marginAmount,
+                            marginRate(marginAmount, subtotal, discountTotal),
+                            cancelledLines(
+                                    result.getLong("cancelled_line_count"),
+                                    result.getBigDecimal("cancelled_subtotal"),
+                                    result.getBigDecimal("cancelled_tax_total"),
+                                    result.getBigDecimal("cancelled_total_amount")));
+                },
+                companyId,
+                range.from(),
+                range.toExclusive());
+
+        return new SalesByItemResponse(companyId, from, to, buckets, totals);
+    }
+
+    /**
+     * The frozen cost of the range, keyed by the identity it shares with the buckets.
+     *
+     * <p>Keyed by {@code (currency, store, variant)} and not by the variant alone: one variant sold in two stores,
+     * or in one store under two currencies, is two buckets, and a cost keyed by the variant would attach one
+     * store's cost to the other's money.</p>
+     */
+    private Map<ItemBucketKey, Cost> itemCosts(UUID companyId, Range range) {
+        Map<ItemBucketKey, Cost> folded = new LinkedHashMap<>();
+        jdbc.query(
+                ITEM_COST,
+                result -> {
+                    folded.put(
+                            new ItemBucketKey(
+                                    result.getString("currency"),
+                                    result.getObject("store_id", UUID.class),
+                                    result.getObject("variant_id", UUID.class)),
+                            new Cost(result.getBigDecimal("cost_amount"), result.getBigDecimal("costed_quantity")));
+                },
+                companyId,
+                range.from(),
+                range.toExclusive());
+        return folded;
+    }
+
+    /**
+     * The same cost rows folded by currency alone, for the totals.
+     *
+     * <p>A fold of the <b>cost</b> rows and not of the money: the totals' money comes from its own statement, and
+     * it is only the cost that has no second statement — the spec forbids a fourth one, and the cost of a currency
+     * is the arithmetic sum of its buckets' costs, which cannot hide a defect the way a sum of money totals can.
+     * </p>
+     */
+    private static Map<String, Cost> currencyCosts(Map<ItemBucketKey, Cost> costs) {
+        Map<String, Cost> folded = new LinkedHashMap<>();
+        costs.forEach((key, cost) -> folded.merge(
+                key.currency(),
+                cost,
+                (left, right) -> new Cost(
+                        left.amount().add(right.amount()), left.quantity().add(right.quantity()))));
+        return folded;
+    }
+
+    /** The cancelled half of one row: its count and the money it would have been worth, stated positive. */
+    private static SalesByItemCancelledLinesResponse cancelledLines(
+            long count, BigDecimal subtotal, BigDecimal taxTotal, BigDecimal totalAmount) {
+        return new SalesByItemCancelledLinesResponse(count, subtotal, taxTotal, totalAmount);
+    }
+
+    /**
+     * The quantity the ledger froze a cost for, a zero when it froze none.
+     *
+     * <p>Zero is the right figure <b>here</b> and nowhere else: this is a quantity and not money, so "nothing was
+     * costed" is a real count of zero, while the cost itself stays {@code null}. It is what makes
+     * {@link #uncostedQuantity} read as the sold quantity the ledger could not price.</p>
+     */
+    private static BigDecimal costedQuantity(BigDecimal costedQuantity) {
+        return costedQuantity == null ? BigDecimal.ZERO : costedQuantity;
+    }
+
+    /**
+     * The quantity sold without a frozen cost: {@code quantity - costedQuantity}.
+     *
+     * <p>Never negative by accident and never a substitute for a missing cost: it is the one figure that makes an
+     * unknown margin an amount a reader can see instead of an absence they cannot size.</p>
+     */
+    private static BigDecimal uncostedQuantity(BigDecimal quantity, BigDecimal costedQuantity) {
+        return quantity.subtract(costedQuantity(costedQuantity));
+    }
+
+    /**
+     * {@code costAmount / costedQuantity} at the schema's scale, or {@code null} when nothing was costed.
+     *
+     * <p>The <b>quantity-weighted mean</b> and not an average of the layers: one sale drains several allocations at
+     * several costs, and the mean of the layers it actually drained is the cost per unit of that sale.</p>
+     */
+    private static BigDecimal unitCost(BigDecimal costAmount, BigDecimal costedQuantity) {
+        if (costAmount == null || costedQuantity == null || costedQuantity.signum() == 0) {
+            return null;
+        }
+        return costAmount.divide(costedQuantity, MONEY_SCALE, RoundingMode.HALF_UP);
+    }
+
+    /**
+     * {@code subtotal - discountTotal - costAmount}, or {@code null} when the cost is unknown.
+     *
+     * <p><b>Tax is not revenue</b>: it is collected on behalf of somebody else, so it never enters the margin. And
+     * a zero cost would be a 100% margin nobody earned, so an unknown cost makes the margin unknown.</p>
+     */
+    private static BigDecimal marginAmount(BigDecimal subtotal, BigDecimal discountTotal, BigDecimal costAmount) {
+        if (costAmount == null) {
+            return null;
+        }
+        return subtotal.subtract(discountTotal).subtract(costAmount);
+    }
+
+    /**
+     * {@code marginAmount / (subtotal - discountTotal)} at the schema's scale, or {@code null} when the base is
+     * zero or the margin is unknown.
+     *
+     * <p>Null and never zero for a zero base ({@code S3}): a bucket whose net base is zero has no rate to state,
+     * and printing {@code 0} would read as a margin of nothing on money that was all discount.</p>
+     */
+    private static BigDecimal marginRate(BigDecimal marginAmount, BigDecimal subtotal, BigDecimal discountTotal) {
+        if (marginAmount == null) {
+            return null;
+        }
+        var base = subtotal.subtract(discountTotal);
+        if (base.signum() == 0) {
+            return null;
+        }
+        return marginAmount.divide(base, MONEY_SCALE, RoundingMode.HALF_UP);
+    }
+
+    /**
      * The payment groups of the range, folded into the bucket they belong to.
      *
      * <p>Keyed by {@code (currency, store)} and not by the store alone: one store can hold two currencies, and a
@@ -357,4 +733,13 @@ public class SalesReportService {
 
     /** The identity of a bucket: a store does not determine a currency, so both are part of it. */
     private record BucketKey(String currency, UUID storeId) {}
+
+    /**
+     * The identity of a bucket of the report by item: the period cut's key plus the variant, because two variants
+     * of one store in one currency are two answers.
+     */
+    private record ItemBucketKey(String currency, UUID storeId, UUID variantId) {}
+
+    /** What the ledger froze for one bucket: the money and the quantity it covered, from {@link #ITEM_COST}. */
+    private record Cost(BigDecimal amount, BigDecimal quantity) {}
 }
