@@ -139,9 +139,9 @@ describe('Header', () => {
       expect(companiesItem).toBeDefined();
       expect(companiesItem?.textLink).toBe('Companies');
       expect(items.some((i) => i.routeLink === '/users-admin')).toBe(true);
-      // Fourteen: the thirteen entries plus `Impuestos y descuentos`, which an admin reaches as one of the two
-      // roles `SALES_REPORT_ROLES` names.
-      expect(items.length).toBe(14); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Corte de ventas + Configuración + Clientes + Ventas por ítem + Impuestos y descuentos
+      // Fifteen: the thirteen entries plus `Impuestos y descuentos` and `Ventas por cliente`, which an admin
+      // reaches as one of the two roles `SALES_REPORT_ROLES` names.
+      expect(items.length).toBe(15); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Corte de ventas + Configuración + Clientes + Ventas por ítem + Impuestos y descuentos + Ventas por cliente
     });
 
     it('should NOT show Companies menu when user has no company client roles', () => {
@@ -229,7 +229,7 @@ describe('Header', () => {
       expect(component.isCompanyRole()).toBe(true);
       const items = component.items();
       expect(items.some((i) => i.routeLink === '/users-admin')).toBe(true);
-      expect(items.length).toBe(14); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Corte de ventas + Configuración + Clientes + Ventas por ítem + Impuestos y descuentos
+      expect(items.length).toBe(15); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Corte de ventas + Configuración + Clientes + Ventas por ítem + Impuestos y descuentos + Ventas por cliente
     });
 
     it('should NOT show Users Admin for lc-company role', () => {
@@ -506,10 +506,10 @@ describe('Header', () => {
       const items = component.items();
       const salesItem = items.find((i) => i.routeLink === '/sales');
       expect(salesItem).toBeDefined();
-      // Seven: Sales + Stock por tienda + Clientes, and the four reports the parent gate and the sales-report
+      // Eight: Sales + Stock por tienda + Clientes, and the five reports the parent gate and the sales-report
       // endpoints admit the pair for (`Reportes`, `Corte de ventas`, `Ventas por ítem`, `Impuestos y
-      // descuentos`).
-      expect(items.length).toBe(7); // Sales + Stock by store + Clientes + Reportes + Corte de ventas + Ventas por ítem + Impuestos y descuentos
+      // descuentos`, `Ventas por cliente`).
+      expect(items.length).toBe(8); // Sales + Stock by store + Clientes + Reportes + Corte de ventas + Ventas por ítem + Impuestos y descuentos + Ventas por cliente
     });
 
     it('should NOT show Sales menu when user has no lc-sales role', () => {
@@ -539,7 +539,7 @@ describe('Header', () => {
       const items = component.items();
       const salesItem = items.find((i) => i.routeLink === '/sales');
       expect(salesItem).toBeDefined();
-      expect(items.length).toBe(14); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Corte de ventas + Configuración + Clientes + Ventas por ítem + Impuestos y descuentos
+      expect(items.length).toBe(15); // Companies + Sales + Products + Stock by store + Purchases + Users Admin + Calendario y citas + Recursos Humanos + Reportes + Corte de ventas + Configuración + Clientes + Ventas por ítem + Impuestos y descuentos + Ventas por cliente
     });
 
     it('should reset isSalesRole on AuthLogout event', () => {
@@ -939,6 +939,7 @@ describe('Header', () => {
         '13',
         '14',
         '15',
+        '16',
       ]);
       expect(items.map((i) => i.routeLink)).toEqual([
         '/companies',
@@ -955,6 +956,7 @@ describe('Header', () => {
         '/reports/sales-cut',
         '/reports/by-item',
         '/reports/tax-discount',
+        '/reports/by-customer',
       ]);
     });
 
@@ -969,11 +971,11 @@ describe('Header', () => {
       // The next unused id after `12` Clientes; the Reports entry keeps `10`.
       expect(salesCut?.id).toBe('13');
       expect(items.find((i) => i.routeLink === '/reports')?.id).toBe('10');
-      // Appended when it landed, not inserted: every entry above it kept its position, and the two reports
-      // that landed after it were appended behind it, so the cut sits two before the tail.
+      // Appended when it landed, not inserted: every entry above it kept its position, and the three reports
+      // that landed after it were appended behind it — so the claim pinned here is the relative order, not the
+      // tail, which keeps moving with each slice.
       expect(routes.indexOf('/reports/sales-cut')).toBe(routes.indexOf('/customers') + 1);
-      expect(routes[routes.length - 1]).toBe('/reports/tax-discount');
-      expect(routes[routes.length - 2]).toBe('/reports/by-item');
+      expect(routes.indexOf('/reports/by-item')).toBe(routes.indexOf('/reports/sales-cut') + 1);
     });
 
     it('should offer Corte de ventas to a sales-only caller, the other role of the parent gate', () => {
@@ -1019,11 +1021,12 @@ describe('Header', () => {
       // entry: `assessment` belongs to Reportes and `summarize` to Corte de ventas.
       expect(byItem?.id).toBe('14');
       expect(byItem?.icon).toBe('table_chart');
-      // Appended when it landed, so no entry that was already there moved. `Impuestos y descuentos` was
-      // appended after it by its own slice, so the claim pinned here is the relative order, not the tail.
+      // Appended when it landed, so no entry that was already there moved. `Impuestos y descuentos` and then
+      // `Ventas por cliente` were appended after it by their own slices, so the claim pinned here is the
+      // relative order, not the tail.
       const items2 = items.map((i) => i.routeLink);
       expect(items2.indexOf('/reports/by-item')).toBe(items2.indexOf('/reports/sales-cut') + 1);
-      expect(items2[items2.length - 1]).toBe('/reports/tax-discount');
+      expect(items2.indexOf('/reports/tax-discount')).toBe(items2.indexOf('/reports/by-item') + 1);
     });
 
     it('should offer Ventas por ítem to lc-sales, the other role the route and the endpoint name', () => {
@@ -1066,8 +1069,12 @@ describe('Header', () => {
       // `assessment` belongs to Reportes, `summarize` to Corte de ventas and `table_chart` to Ventas por ítem.
       expect(entry?.id).toBe('15');
       expect(entry?.icon).toBe('percent');
-      // Appended at the end, so no entry that was already there moved.
-      expect(items[items.length - 1].routeLink).toBe('/reports/tax-discount');
+      // Appended at the end when it landed, so no entry that was already there moved. `Ventas por cliente` was
+      // appended after it by its own slice, so the claim pinned here is the relative order, not the tail.
+      const routeLinks = items.map((i) => i.routeLink);
+      expect(routeLinks.indexOf('/reports/tax-discount')).toBe(
+        routeLinks.indexOf('/reports/by-item') + 1,
+      );
     });
 
     it('should offer Impuestos y descuentos to lc-sales, the other role the route and the endpoint name', () => {
@@ -1091,6 +1098,55 @@ describe('Header', () => {
 
       expect(entry).toBeDefined();
       expect(entry?.querySelector('a')?.getAttribute('href')).toBe('/reports/tax-discount');
+      expect(entry?.querySelector('.submenu-trigger')).toBeNull();
+      expect(entry?.querySelector('mat-menu')).toBeNull();
+    });
+  });
+
+  // ─── Ventas por cliente menu entry (lc-admin / lc-sales, SALES_REPORT_ROLES) ───
+
+  describe('sales by customer menu entry', () => {
+    it('should offer Ventas por cliente to lc-admin, appended last with the next free id', () => {
+      const { component } = setup(['lc-admin']);
+      const items = component.items();
+      const entry = items.find((i) => i.routeLink === '/reports/by-customer');
+
+      expect(entry).toBeDefined();
+      expect(entry?.textLink).toBe('Ventas por cliente');
+      // The next unused id after `15` Impuestos y descuentos. `groups` is not the icon of any neighbouring
+      // entry: `assessment` belongs to Reportes, `summarize` to Corte de ventas, `table_chart` to Ventas por
+      // ítem, `percent` to Impuestos y descuentos and `contacts` to Clientes.
+      expect(entry?.id).toBe('16');
+      expect(entry?.icon).toBe('groups');
+      // Appended at the end, so no entry that was already there moved.
+      expect(items[items.length - 1].routeLink).toBe('/reports/by-customer');
+      const routeLinks = items.map((i) => i.routeLink);
+      expect(routeLinks.indexOf('/reports/by-customer')).toBe(
+        routeLinks.indexOf('/reports/tax-discount') + 1,
+      );
+    });
+
+    it('should offer Ventas por cliente to lc-sales, the other role the route and the endpoint name', () => {
+      // `GET /sales-reports/by-customer` is `hasAnyRole('lc-admin','lc-sales')` and the parent `/reports` gate
+      // is the same pair, so a sales-only caller reaches the screen and must reach it from the menu.
+      const { component } = setup(['lc-sales']);
+
+      expect(component.isAdmin()).toBe(false);
+      expect(component.items().some((i) => i.routeLink === '/reports/by-customer')).toBe(true);
+    });
+
+    it('should NOT offer Ventas por cliente to a role outside the report pair', () => {
+      const { component } = setup(['lc-company']);
+
+      expect(component.items().some((i) => i.routeLink === '/reports/by-customer')).toBe(false);
+    });
+
+    it('should render the Ventas por cliente label as a link to the report, with no caret and no panel', () => {
+      const { fixture } = setup(['lc-sales']);
+      const entry = findNavItem(fixture, 'Ventas por cliente');
+
+      expect(entry).toBeDefined();
+      expect(entry?.querySelector('a')?.getAttribute('href')).toBe('/reports/by-customer');
       expect(entry?.querySelector('.submenu-trigger')).toBeNull();
       expect(entry?.querySelector('mat-menu')).toBeNull();
     });

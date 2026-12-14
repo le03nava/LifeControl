@@ -1,0 +1,226 @@
+<div class="sales-by-customer-page">
+  <app-page-header
+    title="Ventas por cliente"
+    subtitle="Cuánto deja cada cliente en el rango, si es nuevo o recurrente, y las ventas de mostrador aparte"
+  />
+
+  <!--
+    `S4`/`S5` and `S8` stated on the page and not only in a comment: a counter sale is a sale without a
+    receiver and not a customer — it is never given a name — and first/last purchase are facts about the
+    customer's lifetime across the whole tenant, not about the range. A reader who assumed otherwise would read
+    a lifetime date as the range's, or a counter sale as a customer nobody bothered to name.
+  -->
+  <p class="scope-note" data-testid="scope-note">
+    Una <strong>venta de mostrador</strong> es una venta <strong>sin receptor</strong>: no es un
+    cliente, no lleva nombre y no se suma a ninguna fila de clientes — tiene su propia tabla. La
+    <strong>primera</strong> y la <strong>última compra</strong> son hechos
+    <strong>de por vida</strong> del cliente (su mínimo y su máximo histórico sobre todas sus ventas
+    completadas), no del rango elegido.
+  </p>
+
+  <!--
+    The only two filters the endpoint accepts. No customer selector: the answer already carries every bucket of
+    the range, and a filter the request cannot express would be a control that lies about what it does.
+  -->
+  <div class="filters-section">
+    <mat-form-field appearance="outline" class="date-field" subscriptSizing="dynamic">
+      <mat-label>Desde</mat-label>
+      <input
+        matInput
+        type="date"
+        [value]="fromDate()"
+        (input)="fromDate.set($any($event.target).value)"
+      />
+    </mat-form-field>
+
+    <mat-form-field appearance="outline" class="date-field" subscriptSizing="dynamic">
+      <mat-label>Hasta</mat-label>
+      <input
+        matInput
+        type="date"
+        [value]="toDate()"
+        (input)="toDate.set($any($event.target).value)"
+      />
+    </mat-form-field>
+  </div>
+
+  @if (loading()) {
+    <!--
+      Nothing numeric while the answer of these filters is unknown: no zero, no placeholder row, no total.
+    -->
+    <p class="loading-text" data-testid="by-customer-loading">
+      Cargando el reporte de ventas por cliente...
+    </p>
+  } @else if (error(); as err) {
+    <div class="error-state" data-testid="by-customer-error">
+      <mat-icon fontIcon="error" />
+      <p>{{ err }}</p>
+      <button mat-stroked-button type="button" data-testid="retry-by-customer" (click)="retry()">
+        Reintentar
+      </button>
+    </div>
+  } @else if (report(); as answer) {
+    <section class="customer-buckets" data-testid="customer-buckets">
+      <h2 class="section-title">Clientes</h2>
+      <p class="muted range-caption">
+        Rango: {{ answer.from ?? 'sin límite' }} — {{ answer.to ?? 'sin límite' }}
+      </p>
+
+      @if (buckets().length > 0) {
+        <div class="table-wrapper">
+          <table class="buckets-table">
+            <thead>
+              <tr>
+                <th scope="col">Cliente</th>
+                <th scope="col">Pedidos</th>
+                <th scope="col">Eliminados</th>
+                <th scope="col">Total</th>
+                <th scope="col">Ticket promedio</th>
+                <th scope="col">Primera compra</th>
+                <th scope="col">Última compra</th>
+                <th scope="col">Tipo</th>
+              </tr>
+            </thead>
+            <tbody>
+              <!--
+                Every money cell prints through `money` with **its own** bucket currency, and every figure is a
+                field of the answer. `firstPurchase`/`lastPurchase` are the lifetime dates the API states —
+                never the range's bounds — and `customerKind` prints the `returning` flag it was given.
+              -->
+              @for (bucket of buckets(); track bucket.currency + bucket.customerId) {
+                <tr data-testid="customer-row">
+                  <td data-testid="row-customer">
+                    {{ bucket.customerName }} · {{ bucket.currency }}
+                  </td>
+                  <td data-testid="row-orders">{{ bucket.orderCount }}</td>
+                  <td data-testid="row-deleted">{{ bucket.deletedOrderCount }}</td>
+                  <td data-testid="row-total">
+                    {{ bucket.totalAmount | money: bucket.currency }}
+                  </td>
+                  <!-- An unknown average ticket is an absence, never a `0` that reads as a real ticket. -->
+                  <td data-testid="row-average">
+                    @if (bucket.averageTicket !== null) {
+                      {{ bucket.averageTicket | money: bucket.currency }}
+                    } @else {
+                      —
+                    }
+                  </td>
+                  <td data-testid="row-first-purchase">{{ bucket.firstPurchase }}</td>
+                  <td data-testid="row-last-purchase">{{ bucket.lastPurchase }}</td>
+                  <td data-testid="row-kind">{{ customerKind(bucket) }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      } @else {
+        <p class="empty-state" data-testid="by-customer-empty">
+          El rango no tiene ventas completadas con cliente: no hay clientes que mostrar.
+        </p>
+      }
+    </section>
+
+    <section class="counter-sales" data-testid="counter-sales">
+      <!--
+        The counter-sale buckets, in their own table and never folded into the customer one (`S4`, `S5`).
+        There is no name column and no id column: a null receiver is a fact about the sale, and the seeded
+        `'Cliente General'` was deleted on purpose — there is no fake customer row to lean on.
+      -->
+      <h2 class="section-title">Ventas de mostrador (sin cliente)</h2>
+      <p class="muted">
+        Una venta de mostrador no es un cliente: no tiene receptor ni nombre, y no se suma a ninguna
+        fila del reporte de clientes.
+      </p>
+
+      @if (counterSales().length > 0) {
+        <div class="table-wrapper">
+          <table class="buckets-table">
+            <thead>
+              <tr>
+                <th scope="col">Moneda</th>
+                <th scope="col">Pedidos</th>
+                <th scope="col">Eliminados</th>
+                <th scope="col">Total</th>
+                <th scope="col">Ticket promedio</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (row of counterSales(); track row.currency) {
+                <tr data-testid="counter-sale-row">
+                  <td data-testid="counter-currency">{{ row.currency }}</td>
+                  <td data-testid="counter-orders">{{ row.orderCount }}</td>
+                  <td data-testid="counter-deleted">{{ row.deletedOrderCount }}</td>
+                  <td data-testid="counter-total">
+                    {{ row.totalAmount | money: row.currency }}
+                  </td>
+                  <td data-testid="counter-average">
+                    @if (row.averageTicket !== null) {
+                      {{ row.averageTicket | money: row.currency }}
+                    } @else {
+                      —
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      } @else {
+        <p class="muted" data-testid="counter-sales-empty">
+          El rango no tiene ventas de mostrador que mostrar.
+        </p>
+      }
+    </section>
+
+    <section class="totals" data-testid="by-customer-totals">
+      <!--
+        One card per currency, from the API's own statement and never a fold of the tables above: two currencies
+        are never added together, and there is no exchange rate in this ecosystem.
+      -->
+      <h2 class="section-title">Totales por moneda (toda la empresa)</h2>
+
+      @if (totals().length > 0) {
+        <div class="totals-grid">
+          @for (total of totals(); track total.currency) {
+            <mat-card appearance="outlined" class="total-card" data-testid="total-card">
+              <mat-card-header>
+                <mat-card-title>{{ total.currency }}</mat-card-title>
+                <mat-card-subtitle> {{ total.orderCount }} tickets </mat-card-subtitle>
+              </mat-card-header>
+
+              <mat-card-content>
+                <dl class="money-parts">
+                  <dt>Pedidos</dt>
+                  <dd>{{ total.orderCount }}</dd>
+
+                  <dt>Eliminados</dt>
+                  <dd>{{ total.deletedOrderCount }}</dd>
+
+                  <dt>Total</dt>
+                  <dd>{{ total.totalAmount | money: total.currency }}</dd>
+
+                  <dt>Ticket promedio</dt>
+                  <dd data-testid="total-average">
+                    @if (total.averageTicket !== null) {
+                      {{ total.averageTicket | money: total.currency }}
+                    } @else {
+                      —
+                    }
+                  </dd>
+                </dl>
+              </mat-card-content>
+            </mat-card>
+          }
+        </div>
+      } @else {
+        <p class="muted" data-testid="totals-empty">
+          El rango no tiene ventas completadas: no hay totales que mostrar.
+        </p>
+      }
+    </section>
+  } @else {
+    <p class="muted" data-testid="by-customer-no-company">
+      Elegí una empresa para ver el reporte de ventas por cliente.
+    </p>
+  }
+</div>

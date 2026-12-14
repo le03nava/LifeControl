@@ -266,13 +266,31 @@ export class Header implements OnInit {
     // the parent gate is `SALES_REPORT_ROLES` and the endpoint is `hasAnyRole('lc-admin','lc-sales')` — the two
     // signals that already exist, not a new one. Appended at the end so no existing entry moves, with the next
     // free id after Ventas por ítem, and `percent` is not the icon of any neighbour: `assessment` belongs to
-    // Reportes, `summarize` to Corte de ventas and `table_chart` to Ventas por ítem.
+    // Reportes, `summarize` to Corte de ventas and `table_chart` to Ventas por ítem. (It is no longer the
+    // tail: `Ventas por cliente` was appended after it by its own slice.)
     if (this.isAdmin() || this.isSalesRole()) {
       menuItems.push({
         id: '15',
         routeLink: '/reports/tax-discount',
         textLink: 'Impuestos y descuentos',
         icon: 'percent',
+      });
+    }
+
+    // Ventas por cliente is the fourth report under Reportes: what each customer left, whether the range is new
+    // business or the same people coming back, and the counter-sale bucket kept apart because it is not a
+    // customer (`T6` of `odd/tasks/sales-report-by-customer.md`). Offered to the same pair as the four entries
+    // above, because the parent gate is `SALES_REPORT_ROLES` and the endpoint is
+    // `hasAnyRole('lc-admin','lc-sales')` — the two signals that already exist, not a new one. Appended at the
+    // end so no existing entry moves, with the next free id after Impuestos y descuentos, and `groups` is not
+    // the icon of any neighbour: `assessment` belongs to Reportes, `summarize` to Corte de ventas,
+    // `table_chart` to Ventas por ítem, `percent` to Impuestos y descuentos and `contacts` to Clientes.
+    if (this.isAdmin() || this.isSalesRole()) {
+      menuItems.push({
+        id: '16',
+        routeLink: '/reports/by-customer',
+        textLink: 'Ventas por cliente',
+        icon: 'groups',
       });
     }
 
