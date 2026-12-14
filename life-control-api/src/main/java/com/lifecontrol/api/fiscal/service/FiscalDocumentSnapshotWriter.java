@@ -17,6 +17,7 @@ import com.lifecontrol.api.fiscal.exception.FiscalLineKeyMissingException;
 import com.lifecontrol.api.fiscal.exception.FiscalPaymentFormNotStateableException;
 import com.lifecontrol.api.fiscal.exception.FiscalReceiverContradictionException;
 import com.lifecontrol.api.fiscal.exception.FiscalReceiverDivergenceException;
+import com.lifecontrol.api.fiscal.exception.FiscalReceiverDomicileMismatchException;
 import com.lifecontrol.api.fiscal.exception.FiscalReceiverProfileIncompleteException;
 import com.lifecontrol.api.fiscal.exception.FiscalReceiverShapeInvalidException;
 import com.lifecontrol.api.fiscal.exception.FiscalSaleNotCompletedException;
@@ -46,6 +47,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -147,6 +149,14 @@ public class FiscalDocumentSnapshotWriter {
 
     /** The authority's factor for an exempt concept: a factor and no rate (L12(f)). */
     private static final String FACTOR_EXEMPT = "Exento";
+
+    /**
+     * The two generic receiver RFCs the authority defines — "público en general" and a foreign resident — whose
+     * {@code DomicilioFiscalReceptor} must equal the place of issue ({@code S1} and {@code D1} of
+     * {@code odd/tasks/generic-receiver-domicile.md}, issue {@code #1112}). This is the single owner of both
+     * literals: a source-scan test fails if either appears elsewhere in {@code src/main/java}.
+     */
+    private static final Set<String> GENERIC_RECEIVER_RFCS = Set.of("XAXX010101000", "XEXX010101000");
 
     /** The two authority keys a concept cannot omit, named so a refusal names a column and not a rule. */
     private static final String PRODUCT_KEY_COLUMN = "products.sat_code";
@@ -251,6 +261,8 @@ public class FiscalDocumentSnapshotWriter {
      *     form — a 400 naming the shape and the missing fact
      * @throws FiscalReceiverContradictionException when the sale names a customer and the stated receiver is not that
      *     same one — a 400 naming both identities
+     * @throws FiscalReceiverDomicileMismatchException when the receiver is one of the two generic RFCs and its fiscal
+     *     postal code differs from the company's place of issue — a 400 naming both values and both columns
      * @throws FiscalReceiverDivergenceException when the inline facts disagree with the customer row the same
      *     company stores under that RFC — a 400 naming the facts that differ
      * @throws com.lifecontrol.api.customer.exception.InvalidReceiverRegimenFiscalException or
@@ -303,6 +315,7 @@ public class FiscalDocumentSnapshotWriter {
         var company = requireCompany(sale.getCompanyId());
         var documentReceiver = requireReceiver(sale, receiver);
         requireIssuer(company);
+        requireGenericReceiverDomicile(sale, documentReceiver, company);
         var lines = snapshotLines(sale);
         // Resolved after the replay, because a document that already exists states the catalogs as they stood, and
         // before the first write, because this is the one catalog read whose absence makes the document
@@ -709,6 +722,29 @@ public class FiscalDocumentSnapshotWriter {
         }
         if (!missing.isEmpty()) {
             throw new FiscalIssuerProfileIncompleteException(company.getId(), missing);
+        }
+    }
+
+    /**
+     * Refuses a generic receiver whose fiscal postal code differs from the company's place of issue ({@code S1}
+     * and {@code D3} of {@code odd/tasks/generic-receiver-domicile.md}, issue {@code #1112}).
+     *
+     * <p><b>Why only the two generic RFCs.</b> The authority's {@code CFDI40149} requires
+     * {@code DomicilioFiscalReceptor} to equal {@code LugarExpedicion} when the receiver is "público en general"
+     * or a foreign resident, and a non-generic receiver keeps its own domicile ({@code S3}). The pair lives in
+     * {@link #GENERIC_RECEIVER_RFCS} and the comparison is case-insensitive because an RFC's case is a spelling.</p>
+     *
+     * <p><b>Why here.</b> Both the receiver and the company are resolved, the issuer profile is complete (so the
+     * place of issue is a value and not an omission), and no line or document has been written yet — a refused
+     * attempt leaves nothing behind and never reaches the provider.</p>
+     */
+    private static void requireGenericReceiverDomicile(SalesOrder sale, Customer receiver, Company company) {
+        if (!GENERIC_RECEIVER_RFCS.contains(normalizedRfc(receiver.getRfc()))) {
+            return;
+        }
+        if (!Objects.equals(receiver.getFiscalZipCode(), company.getFiscalZipCode())) {
+            throw new FiscalReceiverDomicileMismatchException(
+                    sale.getId(), receiver.getRfc(), receiver.getFiscalZipCode(), company.getFiscalZipCode());
         }
     }
 

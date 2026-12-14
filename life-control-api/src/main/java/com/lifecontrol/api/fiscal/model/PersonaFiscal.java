@@ -17,9 +17,9 @@ import java.util.Optional;
  * {@link RegimenFiscal.Aplica}, declared beside the code it belongs to.</p>
  *
  * <p><b>Why the RFC's length and nothing else.</b> The authority's rule is exactly a count: a twelve-character RFC
- * is a persona moral and a thirteen-character one is a persona física. That covers the two generic RFCs
- * ({@code XAXX010101000}, {@code XEXX010101000}) with no branch, because both are thirteen characters — and it
- * keeps this rule and the catalogue's own "public in general" regime ({@code 616}, physical persons only) in
+ * is a persona moral and a thirteen-character one is a persona física. That covers the two generic RFCs with no
+ * branch, because both are thirteen characters — and it keeps this rule and the catalogue's own "public in
+ * general" regime ({@code 616}, physical persons only) in
  * agreement. A length that states no type derives nothing on purpose: a malformed RFC is its own defect and
  * {@code @ValidRFC} already refuses it at the boundary, so inventing a type here would refuse profiles that save
  * today ({@code S4}). The clearest illustration is a fixture of this very module,
