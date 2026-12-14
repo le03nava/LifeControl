@@ -3,9 +3,10 @@ import { Routes } from '@angular/router';
 /**
  * Feature routes for `/reports`.
  *
- * Three children, all read-only reports: the audit trail (`''`, the activity log), the sales cut
- * (`sales-cut`, `S9` of `odd/tasks/sales-report-period-cut.md`) and the sales report by item (`by-item`,
- * `S9` of `odd/tasks/sales-report-by-item.md`).
+ * Four children, all read-only reports: the audit trail (`''`, the activity log), the sales cut
+ * (`sales-cut`, `S9` of `odd/tasks/sales-report-period-cut.md`), the sales report by item (`by-item`,
+ * `S9` of `odd/tasks/sales-report-by-item.md`) and the tax and discount report (`tax-discount`, `T7` of
+ * `odd/tasks/sales-report-tax-discount.md`).
  *
  * The gate lives on the parent `reports` entry in `app.routes.ts` — `keycloakRoleGuard` with
  * `roles: SALES_REPORT_ROLES` (`['lc-admin', 'lc-sales']`) and `clientId: 'life-control-client'`, the
@@ -33,5 +34,11 @@ export const reportsRoutes: Routes = [
   {
     path: 'by-item',
     loadComponent: () => import('./pages/by-item/sales-by-item').then((m) => m.SalesByItem),
+  },
+  {
+    // Appended, so no sibling's path moved. Its endpoint is `hasAnyRole('lc-admin','lc-sales')`, the pair the
+    // parent gate already names, so this child declares no gate of its own — exactly like the two above.
+    path: 'tax-discount',
+    loadComponent: () => import('./pages/tax-discount/tax-discount').then((m) => m.TaxDiscount),
   },
 ];

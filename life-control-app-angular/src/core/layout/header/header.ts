@@ -249,13 +249,30 @@ export class Header implements OnInit {
     // the two entries above, because the parent gate is `SALES_REPORT_ROLES` and the endpoint is
     // `hasAnyRole('lc-admin','lc-sales')` — the two signals that already exist, not a new one. Appended at the
     // end so no existing entry moves, with the next free id after Corte de ventas, and `table_chart` is not the
-    // icon of any neighbour: `assessment` belongs to Reportes and `summarize` to Corte de ventas.
+    // icon of any neighbour: `assessment` belongs to Reportes and `summarize` to Corte de ventas. (It is no
+    // longer the tail: `Impuestos y descuentos` was appended after it by its own slice.)
     if (this.isAdmin() || this.isSalesRole()) {
       menuItems.push({
         id: '14',
         routeLink: '/reports/by-item',
         textLink: 'Ventas por ítem',
         icon: 'table_chart',
+      });
+    }
+
+    // Impuestos y descuentos is the third report under Reportes: what was charged as tax by code and rate, and
+    // what the discounts cost, split between what a promotion explains and what it does not (`T7` of
+    // `odd/tasks/sales-report-tax-discount.md`). Offered to the same pair as the three entries above, because
+    // the parent gate is `SALES_REPORT_ROLES` and the endpoint is `hasAnyRole('lc-admin','lc-sales')` — the two
+    // signals that already exist, not a new one. Appended at the end so no existing entry moves, with the next
+    // free id after Ventas por ítem, and `percent` is not the icon of any neighbour: `assessment` belongs to
+    // Reportes, `summarize` to Corte de ventas and `table_chart` to Ventas por ítem.
+    if (this.isAdmin() || this.isSalesRole()) {
+      menuItems.push({
+        id: '15',
+        routeLink: '/reports/tax-discount',
+        textLink: 'Impuestos y descuentos',
+        icon: 'percent',
       });
     }
 

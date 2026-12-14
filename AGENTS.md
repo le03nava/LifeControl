@@ -306,6 +306,29 @@ Lo que un ítem vendió y lo que dejó, al grano que el corte no puede ver: el c
 
 ---
 
+## Reporte de impuestos y descuentos (`/sales-reports/tax-discount`)
+
+Lo que se cobró de impuesto y lo que costaron los descuentos, al grano que los otros dos reportes de la familia no
+pueden ver: el corte agrupa por tienda y el reporte por ítem por variante, y ninguno lee el código ni la tasa.
+`odd/tasks/sales-report-tax-discount.md` (issue #1121).
+
+| Regla | Valor |
+|-------|-------|
+| Dónde vive | `GET /api/companies/{companyId}/sales-reports/tax-discount`, dentro del paquete `salesreport` y del mismo controlador que los otros dos, con `@Transactional(readOnly = true)` en cada método público — no es cosmética: la RLS la instala `TenantScopeJpaTransactionManager#doBegin`, así que una sentencia fuera de esa transacción lee sin alcance. **No hay migración**: `V118` ya siembra el proceso `SALESREPORT` |
+| Qué cuenta como venta | Sólo `COMPLETED`, sobre el eje `sales_orders.order_date` y con los mismos límites semiabiertos que sus dos hermanos |
+| El bucket de impuesto | Uno por `(moneda, tienda, código de impuesto, tasa)` con `base`, `taxAmount`, `totalAmount`, el descuento y sus dos mitades |
+| La tasa es parte de la clave | El código dice *qué* se cobró y la tasa *cuánto*; dos líneas del mismo código al 8% y al 16% son dos respuestas, y plegarlas imprimiría una tasa que nadie aplicó. Sale de la línea, nunca del catálogo `tax_rate`, que tiene eje de región y cambia: una tasa nueva no reescribe una venta vieja |
+| La base no es el subtotal | El esquema deriva `tax_amount = round((subtotal - discount_applied) * tax_rate, 4)` (`V81:171`, `V90:61-62`), así que la base es el subtotal **menos** el descuento. Sumar `subtotal` imprimiría una base que nunca existió y en la que el impuesto no divide |
+| Los dos descuentos | `promotionDiscountTotal` suma las líneas que nombran un `promotion_id`; `unexplainedDiscountTotal` las que no. Cada mitad es su propia figura de SQL, así que la suma y el total son una identidad que el reporte **imprime** en vez de una que Java impone restando. No hay join al catálogo de promociones: un rename allá no puede reescribir lo que costó un descuento |
+| El descuento también tiene su propia sentencia | Un bucket por `(moneda, tienda)` con las dos mitades y los conteos de líneas de cada lado, porque el bucket de impuesto está partido por código y tasa y plegarlo escondería un defecto de bucket justo en la pregunta que se le hace a las promociones |
+| La tasa cero es un bucket | `NA`, `TASA_0` y `EXENTO` son códigos de tasa cero por definición y aparecen como cualquier fila: omitirlos haría que «nada estuvo exento» y «lo exento no se agrupó» imprimieran lo mismo |
+| La línea cancelada se excluye **y** se nombra | Cancelar escribe sólo `status`, así que la fila conserva `enabled = true`, su impuesto derivado, su descuento y su lugar en el `tax_total` y el `discount_total` del documento. Excluirla de la plata sin nombrarla haría que el reporte discrepe en silencio del documento contra el que existe para compararse; por eso cada bucket y cada total traen `cancelledLines` —con su descuento— y el bucket de descuentos trae `cancelledDiscountTotal`, así que **lo vendido más lo cancelado es lo que el documento guarda**, y esa suma es la reconciliación. Es la resolución que `odd/tasks/sales-report-by-item.md` tomó una vez, heredada y completada en la mitad de descuento |
+| **Lo que NO hace: no reconcilia contra los documentos fiscales** | La comparación que el issue dejaba abierta **ya existe, y en la base**: un trigger diferido sobre el documento timbrado rechaza que `tax_transferred` difiera del `tax_total` de la venta (`V109:359`) y que una línea difiera de la línea vendida (`V109:433`), con la tolerancia de una unidad mínima de la moneda (`V109:352-355`). Un reporte encima de eso repetiría un invariante que el esquema no deja romper. Y el join **no es una fila por venta**: `fiscal_document` es una historia —muchos `DRAFT`, un `STAMPED` como mucho, y una fila de cancelación que copia el importe literal—, así que duplicaría una factura cancelada y leería como cero toda venta que nunca se timbró, que es la mayoría. El documento además no tiene tienda y su `tasa_o_cuota` es `NULL` en las exentas. La razón completa, con `path:line`, está en `odd/tasks/sales-report-tax-discount.md`, `L3` |
+| La pantalla | `/reports/tax-discount`, hija de `/reports`, que admite `lc-admin` y `lc-sales` desde que `S10` de `odd/tasks/sales-report-by-item.md` cerró ese hueco. Cada cifra usa `MoneyPipe` con la moneda de **su** bucket, la tasa se imprime como porcentaje leído de la fila, y mientras la lectura está pendiente no se imprime ninguna cifra. **La pantalla dice el límite fiscal en su propio texto**, no sólo en un comentario |
+| Lo que **no** cubre | La presentación de declaraciones, la DIOT, la edición de tasas (que es `/tax-rates`), reglas nuevas de impuesto y el IVA frontera 8% —que es de `tax_rate`, no de un reporte—. Tampoco un reporte de reconciliación **del lado fiscal**: su denominador serían los documentos `STAMPED` y no las ventas cobradas, y eso es otra unidad |
+
+---
+
 ## Tasas de impuesto por región (`tax_rate`)
 
 El IVA 8% de la región fronteriza y el 16% del resto del país son **el mismo impuesto con otra tasa**, y lo que
