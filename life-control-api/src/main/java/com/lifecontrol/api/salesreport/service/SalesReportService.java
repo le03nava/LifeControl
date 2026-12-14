@@ -1,6 +1,10 @@
 package com.lifecontrol.api.salesreport.service;
 
 import com.lifecontrol.api.common.auth.CurrentUserContext;
+import com.lifecontrol.api.salesreport.dto.SalesByCustomerBucketResponse;
+import com.lifecontrol.api.salesreport.dto.SalesByCustomerCounterSaleResponse;
+import com.lifecontrol.api.salesreport.dto.SalesByCustomerResponse;
+import com.lifecontrol.api.salesreport.dto.SalesByCustomerTotalsResponse;
 import com.lifecontrol.api.salesreport.dto.SalesByItemBucketResponse;
 import com.lifecontrol.api.salesreport.dto.SalesByItemCancelledLinesResponse;
 import com.lifecontrol.api.salesreport.dto.SalesByItemResponse;
@@ -37,6 +41,11 @@ import org.springframework.transaction.annotation.Transactional;
  * how much a company took in a period, on how many tickets, with how much discount and tax, per store and per
  * currency, and how it was paid — and the report by item of {@code odd/tasks/sales-report-by-item.md} — what
  * actually sold of each variant, with the margin the ledger froze and the lines that were cancelled beside it.
+ *
+ * <p>The third report of the family — {@code odd/tasks/sales-report-by-customer.md} — reads the same header
+ * grain as the period cut and groups it by {@code (currency, customer)} instead of {@code (currency, store)},
+ * with a customer's lifetime purchase dates and a counter-sale bucket of its own for the orders that name no
+ * receiver.</p>
  *
  * <h2>The second report reads a different grain of the same tree</h2>
  *
@@ -509,6 +518,99 @@ public class SalesReportService {
              ORDER BY btrim(o.currency), s.store_name, o.company_store_id
             """;
 
+    /**
+     * One bucket per {@code (currency, customer)} over the completed orders of the range that name a receiver,
+     * with the customer's lifetime purchase dates read beside the range's own money.
+     *
+     * <p><b>Why the lifetime aggregate is a second CTE and not {@code min}/{@code max} of the range.</b>
+     * {@code firstPurchase} and {@code lastPurchase} are facts about the customer across <b>all</b> their
+     * completed orders in the tenant ({@code S8}), so {@code lifetime} groups by {@code customer_id} with no
+     * range predicate and the bucket joins it. Reading the pair inside the range would print the same two dates
+     * for every customer who bought once in the period, and {@code returning} would be false for all of them
+     * ({@code S3}).</p>
+     *
+     * <p><b>Why the customer is left-joined.</b> {@code sales_orders} carries no name snapshot, so
+     * {@code customers} is the only source of the name; {@code V106}'s composite key guarantees the row, and the
+     * join is left so an odd catalog row still reports its money with a null name. {@code c.enabled} is
+     * deliberately not filtered: a disabled customer still resolves its name ({@code S4}).</p>
+     *
+     * <p><b>{@code count(*) FILTER (WHERE NOT o.enabled)}</b> counts the logically deleted orders among the
+     * included ones — a deleted order did not un-take its money — exactly as the period cut does, so the two
+     * reconcile ({@code S7}). The order is deterministic: currency, the largest bucket, then the name;
+     * {@code customer_id} breaks the last tie.</p>
+     */
+    private static final String CUSTOMER_BUCKETS = """
+            WITH lifetime AS (
+                SELECT o.customer_id AS customer_id,
+                       min(o.order_date::date) AS first_purchase,
+                       max(o.order_date::date) AS last_purchase
+                  FROM sales_orders o
+                 WHERE o.company_id = ? AND o.status = 'COMPLETED'
+                   AND o.customer_id IS NOT NULL
+                 GROUP BY o.customer_id
+            )
+            SELECT btrim(o.currency) AS currency,
+                   o.customer_id AS customer_id,
+                   c.name AS customer_name,
+                   count(*) AS order_count,
+                   count(*) FILTER (WHERE NOT o.enabled) AS deleted_order_count,
+                   sum(o.total_amount) AS total_amount,
+                   l.first_purchase AS first_purchase,
+                   l.last_purchase AS last_purchase
+              FROM sales_orders o
+              JOIN lifetime l ON l.customer_id = o.customer_id
+              LEFT JOIN customers c ON c.company_id = o.company_id AND c.id = o.customer_id
+             WHERE o.company_id = ? AND o.status = 'COMPLETED'
+               AND o.order_date >= ? AND o.order_date < ?
+               AND o.customer_id IS NOT NULL
+             GROUP BY btrim(o.currency), o.customer_id, c.name, l.first_purchase, l.last_purchase
+             ORDER BY btrim(o.currency), sum(o.total_amount) DESC, c.name ASC, o.customer_id ASC
+            """;
+
+    /**
+     * The counter sales of the range: one bucket per currency over the completed orders that name no receiver
+     * ({@code S4} of {@code odd/tasks/sales-report-by-customer.md}).
+     *
+     * <p><b>Why it is its own statement and never a customer bucket.</b> {@code sales_orders.customer_id} is
+     * nullable since {@code V105} and the seeded {@code 'Cliente General'} was deleted on purpose: a null is a
+     * fact about the sale — nobody to invoice — and not a missing value, so there is no customer to group by and
+     * no name to print ({@code S5}). The row it produces carries no name and no id, and it is never folded into a
+     * customer bucket.</p>
+     */
+    private static final String COUNTER_SALES = """
+            SELECT btrim(o.currency) AS currency,
+                   count(*) AS order_count,
+                   count(*) FILTER (WHERE NOT o.enabled) AS deleted_order_count,
+                   sum(o.total_amount) AS total_amount
+              FROM sales_orders o
+             WHERE o.company_id = ? AND o.status = 'COMPLETED'
+               AND o.order_date >= ? AND o.order_date < ?
+               AND o.customer_id IS NULL
+             GROUP BY btrim(o.currency)
+             ORDER BY btrim(o.currency)
+            """;
+
+    /**
+     * One total per currency over every completed order of the range, as its <b>own</b> statement.
+     *
+     * <p>Never a fold of {@link #CUSTOMER_BUCKETS} plus {@link #COUNTER_SALES}: folding them would turn a
+     * bucket-level defect into the total silently, and the family's rule is that the two must be able to
+     * disagree ({@code S7}). The buckets plus the counter-sale bucket reconcile with it at the currency grain,
+     * and with the period cut's totals for the same range, and both are pinned by test rather than left to
+     * memory.</p>
+     */
+    private static final String CUSTOMER_TOTALS = """
+            SELECT btrim(o.currency) AS currency,
+                   count(*) AS order_count,
+                   count(*) FILTER (WHERE NOT o.enabled) AS deleted_order_count,
+                   sum(o.total_amount) AS total_amount
+              FROM sales_orders o
+             WHERE o.company_id = ? AND o.status = 'COMPLETED'
+               AND o.order_date >= ? AND o.order_date < ?
+             GROUP BY btrim(o.currency)
+             ORDER BY btrim(o.currency)
+            """;
+
     private final JdbcTemplate jdbc;
     private final CurrentUserContext currentUserContext;
 
@@ -803,6 +905,102 @@ public class SalesReportService {
                 range.toExclusive());
 
         return new SalesTaxDiscountResponse(companyId, from, to, taxBuckets, taxTotals, discounts);
+    }
+
+    /**
+     * The report by customer of a range: what each customer left per currency, with their lifetime purchase dates
+     * and whether they were already a customer before it, and the counter sales as a bucket of their own.
+     *
+     * <p><b>Why this method is transactional, in the same words as the siblings.</b> Row-level security is
+     * installed into the database session by {@code TenantScopeJpaTransactionManager#doBegin}, and a
+     * {@code JdbcTemplate} statement inside that transaction reuses the bound connection and therefore inherits
+     * the scope. A statement <b>outside</b> a transaction borrows another pooled connection and reads with
+     * <b>no</b> scope — {@code ADR-0008} decision 9's failure: a report read that way comes back empty and looks
+     * like a period in which nobody bought. The annotation is what makes the numbers true, not an
+     * optimisation.</p>
+     *
+     * <p><b>Three statements, and why they are not one.</b> {@link #CUSTOMER_BUCKETS} groups by
+     * {@code (currency, customer)} and {@link #COUNTER_SALES} by currency alone over the orders that name no
+     * receiver, while {@link #CUSTOMER_TOTALS} groups by currency alone over every completed order of the range:
+     * three grains over one predicate, so a defect in one shows as a disagreement instead of silently becoming
+     * the other's figure. All three run in one read-only transaction, so they read one tenant and one
+     * snapshot.</p>
+     *
+     * <p><b>{@code returning} is measured against the resolved lower bound of the range</b>, never inside it
+     * ({@code S3}): a customer whose first completed purchase falls inside the range is new, one whose first
+     * completed purchase predates it is returning, and an open {@code from} makes everyone new because the range
+     * then starts at the beginning ({@code S8}).</p>
+     *
+     * @param companyId the company whose sales are read; another company's is a 403
+     * @param from the first business date of the range, inclusive, or {@code null} for an open start
+     * @param to the last business date of the range, inclusive, or {@code null} for an open end
+     * @return the customer buckets, the counter-sale buckets and the totals per currency — no pagination, because
+     *     the payload is a bucket per customer and not a list of documents
+     * @throws InvalidSalesReportRangeException when the end is before the start, naming both dates
+     */
+    @Transactional(readOnly = true)
+    public SalesByCustomerResponse byCustomer(UUID companyId, LocalDate from, LocalDate to) {
+        currentUserContext.verifyCompanyAccess(companyId);
+        var range = range(from, to);
+        // The resolved lower bound: OPEN_START when from is absent, so nobody is returning to an open range.
+        var effectiveFrom = range.from().toLocalDate();
+
+        var buckets = jdbc.query(
+                CUSTOMER_BUCKETS,
+                (result, index) -> {
+                    var orderCount = result.getLong("order_count");
+                    var totalAmount = result.getBigDecimal("total_amount");
+                    var firstPurchase = result.getObject("first_purchase", LocalDate.class);
+                    return new SalesByCustomerBucketResponse(
+                            result.getString("currency"),
+                            result.getObject("customer_id", UUID.class),
+                            result.getString("customer_name"),
+                            orderCount,
+                            result.getLong("deleted_order_count"),
+                            totalAmount,
+                            averageTicket(totalAmount, orderCount),
+                            firstPurchase,
+                            result.getObject("last_purchase", LocalDate.class),
+                            firstPurchase.isBefore(effectiveFrom));
+                },
+                companyId,
+                companyId,
+                range.from(),
+                range.toExclusive());
+
+        var counterSales = jdbc.query(
+                COUNTER_SALES,
+                (result, index) -> {
+                    var orderCount = result.getLong("order_count");
+                    var totalAmount = result.getBigDecimal("total_amount");
+                    return new SalesByCustomerCounterSaleResponse(
+                            result.getString("currency"),
+                            orderCount,
+                            result.getLong("deleted_order_count"),
+                            totalAmount,
+                            averageTicket(totalAmount, orderCount));
+                },
+                companyId,
+                range.from(),
+                range.toExclusive());
+
+        var totals = jdbc.query(
+                CUSTOMER_TOTALS,
+                (result, index) -> {
+                    var orderCount = result.getLong("order_count");
+                    var totalAmount = result.getBigDecimal("total_amount");
+                    return new SalesByCustomerTotalsResponse(
+                            result.getString("currency"),
+                            orderCount,
+                            result.getLong("deleted_order_count"),
+                            totalAmount,
+                            averageTicket(totalAmount, orderCount));
+                },
+                companyId,
+                range.from(),
+                range.toExclusive());
+
+        return new SalesByCustomerResponse(companyId, from, to, buckets, counterSales, totals);
     }
 
     /** The cancelled half of one tax row: its line count and its money, stated positive and never negated. */
