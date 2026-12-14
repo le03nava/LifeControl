@@ -3,6 +3,7 @@ package com.lifecontrol.api.salesreport.controller;
 import static com.lifecontrol.api.common.security.Roles.ADMIN;
 import static com.lifecontrol.api.common.security.Roles.SALES;
 
+import com.lifecontrol.api.salesreport.dto.SalesByCustomerResponse;
 import com.lifecontrol.api.salesreport.dto.SalesByItemResponse;
 import com.lifecontrol.api.salesreport.dto.SalesPeriodCutResponse;
 import com.lifecontrol.api.salesreport.dto.SalesTaxDiscountResponse;
@@ -28,7 +29,8 @@ import org.springframework.web.bind.annotation.RestController;
  * variant, with its margin and its cancelled lines ({@code S1} of {@code odd/tasks/sales-report-by-item.md}); and
  * what was charged as tax, by the code and rate that produced it, with the discounts split between the half a
  * promotion explains and the half it does not ({@code S1}, {@code S2} of
- * {@code odd/tasks/sales-report-tax-discount.md}).
+ * {@code odd/tasks/sales-report-tax-discount.md}); and who buys, with the counter sale kept apart because it is
+ * not a customer ({@code S1}, {@code S2} of {@code odd/tasks/sales-report-by-customer.md}).
  *
  * <p><b>The path nests under {@code /api/companies/{companyId}}</b> for the reason the whole tree does: the
  * company of an operation is the path variable, and {@code TenantScopeFilter} states it — verifying it against
@@ -43,7 +45,8 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * <p><b>One response, no pagination</b> ({@code S1}): the payload is one bucket per {@code (currency, store)} —
  * per {@code (currency, store, variant)} for the report by item, per {@code (currency, store, tax code, rate)} for
- * the tax report — and not a list of documents, so there is nothing to page.</p>
+ * the tax report, per {@code (currency, customer)} for the report by customer — and not a list of documents, so
+ * there is nothing to page.</p>
  *
  * <p><b>{@code from} and {@code to} are inclusive business dates</b> compared against the sale's own
  * {@code order_date}, an absent bound is an open end, and an inverted range is a 400 that names both values. An
@@ -53,8 +56,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/companies/{companyId}/sales-reports")
 @Tag(
         name = "Sales Reports",
-        description = "Read models over a company's sales: the period cut, the report by item and the tax and "
-                + "discount report of one date range")
+        description = "Read models over a company's sales: the period cut, the report by item, the tax and "
+                + "discount report and the report by customer of one date range")
 public class SalesPeriodCutController {
 
     private final SalesReportService salesReportService;
@@ -138,5 +141,32 @@ public class SalesPeriodCutController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
         return ResponseEntity.ok(salesReportService.taxAndDiscount(companyId, from, to));
+    }
+
+    @GetMapping("/by-customer")
+    @PreAuthorize("hasAnyRole('" + ADMIN + "','" + SALES + "')")
+    @Operation(
+            summary = "The sales report by customer of a date range",
+            description = "One bucket per (currency, customer) over the completed orders of the range that name a "
+                    + "receiver, carrying the order count, the logically deleted count, the total and the average "
+                    + "ticket, the customer's first and last completed purchase across the whole tenant — not "
+                    + "the range's own dates — and whether the customer was returning (first purchase before "
+                    + "the range; false for every bucket when from is open); the counter sales in their own "
+                    + "bucket per currency, never folded into a customer row and with no name; and one total per "
+                    + "currency from its own statement, so a bucket-level defect shows as a disagreement instead "
+                    + "of becoming the total. Both bounds are inclusive business dates compared against the "
+                    + "sale's own date, an absent bound is an open end, and an inverted range is a 400. "
+                    + "Currencies are never added together, because there is no exchange rate, and only "
+                    + "COMPLETED contributes money.")
+    @ApiResponses({
+        @ApiResponse(responseCode = "200", description = "The customer buckets, the counter sales and the totals"),
+        @ApiResponse(responseCode = "400", description = "The range ends before it starts"),
+        @ApiResponse(responseCode = "403", description = "The company is not the caller's")
+    })
+    public ResponseEntity<SalesByCustomerResponse> getByCustomer(
+            @PathVariable UUID companyId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+        return ResponseEntity.ok(salesReportService.byCustomer(companyId, from, to));
     }
 }
