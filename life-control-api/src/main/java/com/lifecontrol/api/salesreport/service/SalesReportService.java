@@ -5,15 +5,22 @@ import com.lifecontrol.api.salesreport.dto.SalesByItemBucketResponse;
 import com.lifecontrol.api.salesreport.dto.SalesByItemCancelledLinesResponse;
 import com.lifecontrol.api.salesreport.dto.SalesByItemResponse;
 import com.lifecontrol.api.salesreport.dto.SalesByItemTotalsResponse;
+import com.lifecontrol.api.salesreport.dto.SalesDiscountBucketResponse;
 import com.lifecontrol.api.salesreport.dto.SalesPeriodCutBucketResponse;
 import com.lifecontrol.api.salesreport.dto.SalesPeriodCutPaymentResponse;
 import com.lifecontrol.api.salesreport.dto.SalesPeriodCutResponse;
 import com.lifecontrol.api.salesreport.dto.SalesPeriodCutStateCountResponse;
 import com.lifecontrol.api.salesreport.dto.SalesPeriodCutTotalsResponse;
 import com.lifecontrol.api.salesreport.dto.SalesPeriodCutUnplacedPaymentsResponse;
+import com.lifecontrol.api.salesreport.dto.SalesTaxBucketResponse;
+import com.lifecontrol.api.salesreport.dto.SalesTaxCancelledLinesResponse;
+import com.lifecontrol.api.salesreport.dto.SalesTaxDiscountResponse;
+import com.lifecontrol.api.salesreport.dto.SalesTaxTotalsResponse;
 import com.lifecontrol.api.salesreport.exception.InvalidSalesReportRangeException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -347,6 +354,161 @@ public class SalesReportService {
              GROUP BY btrim(o.currency), o.company_store_id, i.product_variant_id
             """;
 
+    /**
+     * The tax charged, keyed by the code and the rate that produced it, per {@code (currency, store)}.
+     *
+     * <p><b>Why the rate is part of the key.</b> The code says what was charged and the rate says how much; two
+     * lines of the same code under 8% and 16% are two answers, and folding them would print a rate nobody applied.
+     * The pair comes from the line's frozen snapshot ({@code V81:87-88}), never from {@code tax_rate}'s catalog,
+     * whose rows carry the region axis and change: a later rate must not restate a past sale.</p>
+     *
+     * <p><b>Why the base is {@code subtotal - discount_applied} and not {@code subtotal}.</b> The schema derives
+     * {@code tax_amount = round((subtotal - discount_applied) * tax_rate, 4)} ({@code V81:171}, {@code V90:61-62}),
+     * so the money the rate was applied to is the subtotal minus the discount. Summing {@code subtotal} alone would
+     * print a base that never existed and that the tax does not divide into even where it can.</p>
+     *
+     * <p><b>Why the discount is three figures and not one.</b> {@code discount_applied} is stated per line, and
+     * {@code promotion_id} is the column that says whether a promotion explains it — so the split into the two
+     * {@code FILTER} halves answers "what did promotions cost" without a join to the promotions catalog, which a
+     * rename or a deletion there would otherwise let restate. The whole is stated beside its halves on purpose: an
+     * identity the report prints is checkable, one the Java side enforces by subtraction is not.</p>
+     *
+     * <p><b>Why a cancelled line is stated and not merely dropped.</b> Cancelling writes only {@code status}
+     * ({@code SalesOrderService.java:1365}), so the row keeps {@code enabled = true}, keeps its derived tax and stays
+     * inside its document's {@code tax_total}. Filtering on {@code status} therefore tells the truth about what
+     * sold and lands below the document; the cancelled figures are printed beside the money so the reader can add
+     * them back, which is what this report's subject — whether what was charged agrees with what was declared in
+     * full — needs.</p>
+     */
+    private static final String TAX_BUCKETS = """
+            SELECT btrim(o.currency) AS currency,
+                   o.company_store_id AS store_id,
+                   s.store_name AS store_name,
+                   i.tax_code AS tax_code,
+                   i.tax_rate AS tax_rate,
+                   count(*) FILTER (WHERE i.status <> 'CANCELLED') AS line_count,
+                   coalesce(sum(i.subtotal - i.discount_applied) FILTER (WHERE i.status <> 'CANCELLED'), 0)
+                       AS base,
+                   coalesce(sum(i.tax_amount) FILTER (WHERE i.status <> 'CANCELLED'), 0) AS tax_amount,
+                   coalesce(sum(i.final_price) FILTER (WHERE i.status <> 'CANCELLED'), 0) AS total_amount,
+                   coalesce(sum(i.discount_applied) FILTER (WHERE i.status <> 'CANCELLED'), 0)
+                       AS discount_total,
+                   coalesce(sum(i.discount_applied) FILTER (WHERE i.status <> 'CANCELLED'
+                                                             AND i.promotion_id IS NOT NULL), 0)
+                       AS promotion_discount_total,
+                   coalesce(sum(i.discount_applied) FILTER (WHERE i.status <> 'CANCELLED'
+                                                             AND i.promotion_id IS NULL), 0)
+                       AS unexplained_discount_total,
+                   count(*) FILTER (WHERE i.status = 'CANCELLED') AS cancelled_line_count,
+                   coalesce(sum(i.subtotal - i.discount_applied) FILTER (WHERE i.status = 'CANCELLED'), 0)
+                       AS cancelled_base,
+                   coalesce(sum(i.discount_applied) FILTER (WHERE i.status = 'CANCELLED'), 0)
+                       AS cancelled_discount_total,
+                   coalesce(sum(i.tax_amount) FILTER (WHERE i.status = 'CANCELLED'), 0)
+                       AS cancelled_tax_total,
+                   coalesce(sum(i.final_price) FILTER (WHERE i.status = 'CANCELLED'), 0)
+                       AS cancelled_total_amount
+              FROM sales_order_items i
+              JOIN sales_orders o ON o.company_id = ? AND o.id = i.sales_order_id
+              LEFT JOIN company_stores s ON s.company_id = o.company_id AND s.id = o.company_store_id
+             WHERE o.status = 'COMPLETED'
+               AND o.order_date >= ? AND o.order_date < ?
+               AND i.enabled
+             GROUP BY btrim(o.currency), o.company_store_id, s.store_name, i.tax_code, i.tax_rate
+             ORDER BY btrim(o.currency), s.store_name, o.company_store_id, i.tax_code, i.tax_rate
+            """;
+
+    /**
+     * One total per currency over the same lines, as its <b>own</b> statement.
+     *
+     * <p>Never a fold of {@link #TAX_BUCKETS}: folding would turn a bucket-level defect into the total, and the
+     * contract is that the two must be able to disagree. The predicates are the same on purpose, so they agree
+     * today and the agreement is checkable — the {@code FILTER} splits included. {@code orderCount} counts documents
+     * and not lines, because one order can carry several tax codes: a bucket's {@code lineCount} sums to this
+     * total's, and its order count cannot, which is the asymmetry that makes the two mutually checkable.</p>
+     */
+    private static final String TAX_TOTALS = """
+            SELECT btrim(o.currency) AS currency,
+                   count(DISTINCT o.id) FILTER (WHERE i.status <> 'CANCELLED') AS order_count,
+                   count(*) FILTER (WHERE i.status <> 'CANCELLED') AS line_count,
+                   coalesce(sum(i.subtotal - i.discount_applied) FILTER (WHERE i.status <> 'CANCELLED'), 0)
+                       AS base,
+                   coalesce(sum(i.tax_amount) FILTER (WHERE i.status <> 'CANCELLED'), 0) AS tax_amount,
+                   coalesce(sum(i.final_price) FILTER (WHERE i.status <> 'CANCELLED'), 0) AS total_amount,
+                   coalesce(sum(i.discount_applied) FILTER (WHERE i.status <> 'CANCELLED'), 0)
+                       AS discount_total,
+                   coalesce(sum(i.discount_applied) FILTER (WHERE i.status <> 'CANCELLED'
+                                                             AND i.promotion_id IS NOT NULL), 0)
+                       AS promotion_discount_total,
+                   coalesce(sum(i.discount_applied) FILTER (WHERE i.status <> 'CANCELLED'
+                                                             AND i.promotion_id IS NULL), 0)
+                       AS unexplained_discount_total,
+                   count(*) FILTER (WHERE i.status = 'CANCELLED') AS cancelled_line_count,
+                   coalesce(sum(i.subtotal - i.discount_applied) FILTER (WHERE i.status = 'CANCELLED'), 0)
+                       AS cancelled_base,
+                   coalesce(sum(i.discount_applied) FILTER (WHERE i.status = 'CANCELLED'), 0)
+                       AS cancelled_discount_total,
+                   coalesce(sum(i.tax_amount) FILTER (WHERE i.status = 'CANCELLED'), 0)
+                       AS cancelled_tax_total,
+                   coalesce(sum(i.final_price) FILTER (WHERE i.status = 'CANCELLED'), 0)
+                       AS cancelled_total_amount
+              FROM sales_order_items i
+              JOIN sales_orders o ON o.company_id = ? AND o.id = i.sales_order_id
+             WHERE o.status = 'COMPLETED'
+               AND o.order_date >= ? AND o.order_date < ?
+               AND i.enabled
+             GROUP BY btrim(o.currency)
+             ORDER BY btrim(o.currency)
+            """;
+
+    /**
+     * What the discounts of one store cost, split by whether a promotion explains them, per {@code (currency,
+     * store)}.
+     *
+     * <p><b>Why its own statement instead of a fold of {@link #TAX_BUCKETS}.</b> The tax bucket is keyed by code and
+     * rate, so folding its discount figures by store would make a bucket-level defect invisible in the answer to
+     * "what did promotions cost" — the same reason every total in this package has its own statement. The grain
+     * here is {@code (currency, store)}, which is the grain a promotion is asked about.</p>
+     *
+     * <p><b>Why the counts.</b> A large promotional spend and a single deeply discounted sale cost the same and are
+     * not the same fact, so each side carries how many lines produced it. Cancelled lines are out, on the same
+     * predicate the money above uses: a cancelled line did not sell, so its discount cost nothing.</p>
+     *
+     * <p><b>And why the cancelled discount is stated beside the sold one.</b> {@code discount_total} holds what the
+     * sold lines cost, while {@code sales_orders.discount_total} still holds what the cancelled ones would have
+     * cost too — a cancellation writes only {@code status} and never restates the parts above it. The two figures
+     * here add up to the document's own, so the reader reconciles instead of discovering a remainder; the tax
+     * report's {@code cancelledLines} states the same pair for tax and base.</p>
+     */
+    private static final String DISCOUNTS = """
+            SELECT btrim(o.currency) AS currency,
+                   o.company_store_id AS store_id,
+                   s.store_name AS store_name,
+                   coalesce(sum(i.discount_applied) FILTER (WHERE i.status <> 'CANCELLED'), 0)
+                       AS discount_total,
+                   coalesce(sum(i.discount_applied) FILTER (WHERE i.status <> 'CANCELLED'
+                                                             AND i.promotion_id IS NOT NULL), 0)
+                       AS promotion_discount_total,
+                   coalesce(sum(i.discount_applied) FILTER (WHERE i.status <> 'CANCELLED'
+                                                             AND i.promotion_id IS NULL), 0)
+                       AS unexplained_discount_total,
+                   count(*) FILTER (WHERE i.status <> 'CANCELLED' AND i.promotion_id IS NOT NULL)
+                       AS promotion_line_count,
+                   count(*) FILTER (WHERE i.status <> 'CANCELLED' AND i.promotion_id IS NULL)
+                       AS other_line_count,
+                   count(*) FILTER (WHERE i.status = 'CANCELLED') AS cancelled_line_count,
+                   coalesce(sum(i.discount_applied) FILTER (WHERE i.status = 'CANCELLED'), 0)
+                       AS cancelled_discount_total
+              FROM sales_order_items i
+              JOIN sales_orders o ON o.company_id = ? AND o.id = i.sales_order_id
+              LEFT JOIN company_stores s ON s.company_id = o.company_id AND s.id = o.company_store_id
+             WHERE o.status = 'COMPLETED'
+               AND o.order_date >= ? AND o.order_date < ?
+               AND i.enabled
+             GROUP BY btrim(o.currency), o.company_store_id, s.store_name
+             ORDER BY btrim(o.currency), s.store_name, o.company_store_id
+            """;
+
     private final JdbcTemplate jdbc;
     private final CurrentUserContext currentUserContext;
 
@@ -553,6 +715,104 @@ public class SalesReportService {
                 range.toExclusive());
 
         return new SalesByItemResponse(companyId, from, to, buckets, totals);
+    }
+
+    /**
+     * The tax and discount report of a range: what was charged as tax, by the code and rate that produced it, and
+     * what the discounts cost, split by whether a promotion explains them.
+     *
+     * <p><b>Why this method is transactional, in the same words as the siblings.</b> Row-level security is
+     * installed into the database session by {@code TenantScopeJpaTransactionManager#doBegin}, and a
+     * {@code JdbcTemplate} statement inside that transaction reuses the bound connection and therefore inherits the
+     * scope. A statement <b>outside</b> a transaction borrows another pooled connection and reads with <b>no</b>
+     * scope — {@code ADR-0008} decision 9's failure: a report read that way comes back empty and looks like a
+     * period that charged nothing. {@code sales_order_items} carries no {@code company_id} and no policy of its
+     * own ({@code V68:33}), so the tenant enters through the join to {@code sales_orders} — and that join is only
+     * bounded because the transaction bound it. The annotation is what makes the numbers true, not an
+     * optimisation.</p>
+     *
+     * <p><b>Three statements, and why they are not one.</b> {@link #TAX_BUCKETS} groups by {@code (currency, store,
+     * tax code, rate)}, {@link #TAX_TOTALS} by currency alone, and {@link #DISCOUNTS} by {@code (currency, store)}:
+     * three grains over one predicate, so a defect in one shows as a disagreement instead of silently becoming the
+     * other's figure. All three run in one read-only transaction, so they read one tenant and one snapshot.</p>
+     *
+     * @param companyId the company whose sales are read; another company's is a 403
+     * @param from the first business date of the range, inclusive, or {@code null} for an open start
+     * @param to the last business date of the range, inclusive, or {@code null} for an open end
+     * @return the buckets, the totals per currency and the discount buckets — no pagination, because the payload is
+     *     a bucket per tax code and not a list of documents
+     * @throws InvalidSalesReportRangeException when the end is before the start, naming both dates
+     */
+    @Transactional(readOnly = true)
+    public SalesTaxDiscountResponse taxAndDiscount(UUID companyId, LocalDate from, LocalDate to) {
+        currentUserContext.verifyCompanyAccess(companyId);
+        var range = range(from, to);
+
+        var taxBuckets = jdbc.query(
+                TAX_BUCKETS,
+                (result, index) -> new SalesTaxBucketResponse(
+                        result.getString("currency"),
+                        result.getObject("store_id", UUID.class),
+                        result.getString("store_name"),
+                        result.getString("tax_code"),
+                        result.getBigDecimal("tax_rate"),
+                        result.getLong("line_count"),
+                        result.getBigDecimal("base"),
+                        result.getBigDecimal("tax_amount"),
+                        result.getBigDecimal("total_amount"),
+                        result.getBigDecimal("discount_total"),
+                        result.getBigDecimal("promotion_discount_total"),
+                        result.getBigDecimal("unexplained_discount_total"),
+                        taxCancelledLines(result)),
+                companyId,
+                range.from(),
+                range.toExclusive());
+
+        var taxTotals = jdbc.query(
+                TAX_TOTALS,
+                (result, index) -> new SalesTaxTotalsResponse(
+                        result.getString("currency"),
+                        result.getLong("order_count"),
+                        result.getLong("line_count"),
+                        result.getBigDecimal("base"),
+                        result.getBigDecimal("tax_amount"),
+                        result.getBigDecimal("total_amount"),
+                        result.getBigDecimal("discount_total"),
+                        result.getBigDecimal("promotion_discount_total"),
+                        result.getBigDecimal("unexplained_discount_total"),
+                        taxCancelledLines(result)),
+                companyId,
+                range.from(),
+                range.toExclusive());
+
+        var discounts = jdbc.query(
+                DISCOUNTS,
+                (result, index) -> new SalesDiscountBucketResponse(
+                        result.getString("currency"),
+                        result.getObject("store_id", UUID.class),
+                        result.getString("store_name"),
+                        result.getBigDecimal("discount_total"),
+                        result.getBigDecimal("promotion_discount_total"),
+                        result.getBigDecimal("unexplained_discount_total"),
+                        result.getLong("promotion_line_count"),
+                        result.getLong("other_line_count"),
+                        result.getLong("cancelled_line_count"),
+                        result.getBigDecimal("cancelled_discount_total")),
+                companyId,
+                range.from(),
+                range.toExclusive());
+
+        return new SalesTaxDiscountResponse(companyId, from, to, taxBuckets, taxTotals, discounts);
+    }
+
+    /** The cancelled half of one tax row: its line count and its money, stated positive and never negated. */
+    private static SalesTaxCancelledLinesResponse taxCancelledLines(ResultSet result) throws SQLException {
+        return new SalesTaxCancelledLinesResponse(
+                result.getLong("cancelled_line_count"),
+                result.getBigDecimal("cancelled_base"),
+                result.getBigDecimal("cancelled_discount_total"),
+                result.getBigDecimal("cancelled_tax_total"),
+                result.getBigDecimal("cancelled_total_amount"));
     }
 
     /**
