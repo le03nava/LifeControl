@@ -1623,6 +1623,30 @@ public class SalesOrderService {
                 .toList();
     }
 
+    /**
+     * Money as the schema states it: four decimals, on every read path.
+     *
+     * <p><b>Why the boundary normalizes instead of trusting the value it is handed.</b> The columns are
+     * {@code NUMERIC(19,4)} (ADR-0002 decision 1), so a row read from the database arrives at scale 4 — and that is
+     * all a reload would ever answer. Not every response is built from a reload, though: a response built inside the
+     * transaction that wrote the document is built from the instance in the first-level cache, and that instance
+     * carries whatever scale the Java side left on it. {@code recomputeBreakdown} states the document's total at the
+     * currency's minor units — two for {@code MXN} — while the three parts it reads from the aggregate are already at
+     * {@code MONEY_SCALE}, so the same document answered {@code 108.00} from a charge and {@code 108.0000} from the
+     * read that followed it. Those two are the same money under {@code compareTo} and different money under
+     * {@code equals}, which is how a client that serializes, caches or formats by scale ends up holding two
+     * documents.
+     *
+     * <p><b>Why a widening cannot lose money, and why the rounding is stated anyway.</b> A {@code NUMERIC(19,4)}
+     * column cannot hold more than four decimals, so serving at four widens every value this API reads and rounds
+     * nothing it could have kept. The rounding mode covers the one writer that is not a column: a request field the
+     * caller states with more decimals than the column stores reaches the response before the row is read back, and
+     * the column would have rounded it away exactly this way.</p>
+     */
+    private static BigDecimal servedMoney(BigDecimal value) {
+        return value == null ? null : value.setScale(MONEY_SCALE, RoundingMode.HALF_UP);
+    }
+
     private SalesOrderResponse toResponse(SalesOrder so) {
         var items = itemRepository.findBySalesOrderIdAndEnabledTrue(so.getId()).stream()
                 .map(this::toItemResponse)
@@ -1644,11 +1668,11 @@ public class SalesOrderService {
                 status == null ? null : status.getStatusName(),
                 so.getStatus() == null ? null : so.getStatus().name(),
                 currencyOf(so),
-                so.getSubtotal(),
-                so.getDiscountTotal(),
-                so.getTaxTotal(),
-                so.getRoundingAdjustment(),
-                so.getTotalAmount(),
+                servedMoney(so.getSubtotal()),
+                servedMoney(so.getDiscountTotal()),
+                servedMoney(so.getTaxTotal()),
+                servedMoney(so.getRoundingAdjustment()),
+                servedMoney(so.getTotalAmount()),
                 so.getEnabled(),
                 so.getCreatedAt(),
                 so.getUpdatedAt(),
@@ -1670,9 +1694,9 @@ public class SalesOrderService {
                 payment.getId(),
                 payment.getMethodId(),
                 payment.getDirection() == null ? null : payment.getDirection().name(),
-                payment.getAmount(),
-                payment.getTenderedAmount(),
-                payment.getChangeAmount(),
+                servedMoney(payment.getAmount()),
+                servedMoney(payment.getTenderedAmount()),
+                servedMoney(payment.getChangeAmount()),
                 payment.getReference(),
                 payment.getPaidAt(),
                 payment.getActor());
@@ -1714,14 +1738,14 @@ public class SalesOrderService {
                 item.getId(),
                 item.getSalesOrderId(),
                 item.getProductVariantId(),
-                item.getQuantity(),
-                item.getListPrice(),
-                item.getDiscountApplied(),
-                item.getSubtotal(),
+                servedMoney(item.getQuantity()),
+                servedMoney(item.getListPrice()),
+                servedMoney(item.getDiscountApplied()),
+                servedMoney(item.getSubtotal()),
                 item.getTaxCode(),
                 item.getTaxRate(),
-                item.getTaxAmount(),
-                item.getFinalPrice(),
+                servedMoney(item.getTaxAmount()),
+                servedMoney(item.getFinalPrice()),
                 item.getProductNameSnapshot(),
                 item.getVariantNameSnapshot(),
                 composedArticleName(item),
