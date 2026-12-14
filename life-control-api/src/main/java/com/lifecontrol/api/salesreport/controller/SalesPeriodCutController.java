@@ -6,6 +6,7 @@ import static com.lifecontrol.api.common.security.Roles.SALES;
 import com.lifecontrol.api.salesreport.dto.SalesByCustomerResponse;
 import com.lifecontrol.api.salesreport.dto.SalesByItemResponse;
 import com.lifecontrol.api.salesreport.dto.SalesPeriodCutResponse;
+import com.lifecontrol.api.salesreport.dto.SalesShiftCutResponse;
 import com.lifecontrol.api.salesreport.dto.SalesTaxDiscountResponse;
 import com.lifecontrol.api.salesreport.service.SalesReportService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -29,8 +30,11 @@ import org.springframework.web.bind.annotation.RestController;
  * variant, with its margin and its cancelled lines ({@code S1} of {@code odd/tasks/sales-report-by-item.md}); and
  * what was charged as tax, by the code and rate that produced it, with the discounts split between the half a
  * promotion explains and the half it does not ({@code S1}, {@code S2} of
- * {@code odd/tasks/sales-report-tax-discount.md}); and who buys, with the counter sale kept apart because it is
- * not a customer ({@code S1}, {@code S2} of {@code odd/tasks/sales-report-by-customer.md}).
+ * {@code odd/tasks/sales-report-tax-discount.md}); who buys, with the counter sale kept apart because it is
+ * not a customer ({@code S1}, {@code S2} of {@code odd/tasks/sales-report-by-customer.md}); and the same cut
+ * at the shift grain, with the documents that carry no shift counted and the ones whose shift belongs to another
+ * store named instead of dropped ({@code S1}–{@code S8} of
+ * {@code odd/tasks/sales-report-period-cut-by-shift.md}).
  *
  * <p><b>The path nests under {@code /api/companies/{companyId}}</b> for the reason the whole tree does: the
  * company of an operation is the path variable, and {@code TenantScopeFilter} states it — verifying it against
@@ -88,6 +92,34 @@ public class SalesPeriodCutController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
         return ResponseEntity.ok(salesReportService.periodCut(companyId, from, to));
+    }
+
+    @GetMapping("/period-cut-by-shift")
+    @PreAuthorize("hasAnyRole('" + ADMIN + "','" + SALES + "')")
+    @Operation(
+            summary = "The sales cut of a date range, bucket by shift",
+            description = "One bucket per (currency, store, shift) over the completed orders of the range with the "
+                    + "cut's own money columns, the shift identified by its id and its opened_at, one total per "
+                    + "currency from its own statement, the documents whose shift_id is null counted in "
+                    + "ordersWithoutShift — never as a bucket with a null shift — and the documents whose shift "
+                    + "belongs to another store named in misplacedShiftOrders instead of being folded into a "
+                    + "bucket. Both bounds are inclusive business dates compared against the sale's own date; an "
+                    + "absent bound is an open end, and an inverted range is a 400. Currencies are never added "
+                    + "together, and an empty range is a 200 with no buckets. The sibling /period-cut path is "
+                    + "unchanged for a caller that does not ask for this dimension.")
+    @ApiResponses({
+        @ApiResponse(
+                responseCode = "200",
+                description =
+                        "The shift buckets, the totals per currency, the unshifted count and the misplaced documents"),
+        @ApiResponse(responseCode = "400", description = "The range ends before it starts"),
+        @ApiResponse(responseCode = "403", description = "The company is not the caller's")
+    })
+    public ResponseEntity<SalesShiftCutResponse> getPeriodCutByShift(
+            @PathVariable UUID companyId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
+        return ResponseEntity.ok(salesReportService.shiftCut(companyId, from, to));
     }
 
     @GetMapping("/by-item")

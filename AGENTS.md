@@ -349,6 +349,25 @@ mostrador aparte porque **no es un cliente**. `odd/tasks/sales-report-by-custome
 
 ---
 
+## Corte de ventas por turno (`/sales-reports/period-cut-by-shift`)
+
+El mismo corte del día, al grano que el bucket por tienda no puede ver: cuánto tomó cada turno.
+`odd/tasks/sales-report-period-cut-by-shift.md` (issue #1131).
+
+| Regla | Valor |
+|-------|-------|
+| Dónde vive | `GET /api/companies/{companyId}/sales-reports/period-cut-by-shift`, en el mismo controlador y el mismo paquete `salesreport`, con `@Transactional(readOnly = true)` en el método público — la RLS la instala `TenantScopeJpaTransactionManager#doBegin`, así que una sentencia fuera de esa transacción lee sin alcance. **No hay migración**: `V118` ya siembra `SALESREPORT` para el paquete |
+| Qué cuenta como venta | Sólo `COMPLETED`, sobre `sales_orders.order_date` con la misma ventana semiabierta que el corte y sus tres hermanos |
+| El bucket | Uno por `(moneda, tienda, turno)` con las columnas de plata del corte —`subtotal`, `discountTotal`, `taxTotal`, `roundingAdjustment`, `totalAmount`, `averageTicket`— más `orderCount`, `deletedOrderCount`, `shiftId` y el `openedAt` del turno |
+| El turno es su id y su `opened_at` | `shifts` no tiene columna de nombre; `shifts.user_id` dice quién lo abrió y es presentación, **nunca** la clave. `shifts` no tiene `company_id` ni policy propia (`V1:448-458`, `V53:108-144`), así que el tenant entra por `sales_orders` y el turno se une por la tienda del documento: `sh.company_store_id = o.company_store_id`. `status` y `enabled` **no** se filtran: cerrar un turno es justo el momento en que se leen sus takings, y un turno deshabilitado se cuenta como una orden borrada |
+| La venta sin turno es un conteo, nunca un bucket | `shift_id IS NULL` va a `ordersWithoutShift`, con su `(moneda, tienda)`, `orderCount` y `totalAmount`; un bucket con turno `null` se leería como un valor. La plata se declara para que el rango reconcilie: `Σ buckets + ordersWithoutShift + misplacedShiftOrders = totals` |
+| El turno de otra tienda se nombra | `shift_id` que nombra un turno de **otra** tienda queda fuera de los buckets de las dos tiendas y sale en `misplacedShiftOrders`, una fila por documento con `orderId`, `orderNumber`, las dos tiendas, `shiftId`, `currency` y `totalAmount`: plegarlo a su tienda le atribuiría un turno que esa tienda no corrió, y plegarlo a la tienda del turno movería una venta de tienda |
+| `totals` es su propia sentencia | La misma sentencia `TOTALS` del corte, reusada tal cual: un total por moneda, nunca un pliegue de los buckets, y por eso los dos granos reconcilian contra una sola autoridad |
+| El corte existente no se toca | `/period-cut` sigue respondiendo lo mismo, byte a byte, para quien no pide la dimensión: es un path hermano, no un modo del bucket por tienda. Tampoco cambia el reporte por ítem ni el de impuestos |
+| Lo que **no** cubre | ABM de turnos, apertura o cierre, performance por cajero, propinas, arqueo de caja, ni los pagos por turno (el bucket no desglosa medios de pago). Ningún índice nuevo hasta que una medición lo pida, y la pantalla es una unidad aparte: este endpoint es el modelo de lectura |
+
+---
+
 ## Tasas de impuesto por región (`tax_rate`)
 
 El IVA 8% de la región fronteriza y el 16% del resto del país son **el mismo impuesto con otra tasa**, y lo que
