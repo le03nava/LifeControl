@@ -103,3 +103,10 @@ BUILD SUCCESSFUL (after `spotlessApply` reformatted `SalesPeriodCutController.ja
 formatting → BUILD SUCCESSFUL, 10 tests. The record's own two suites: `odd-status-headers.test.sh` 78 passed /
 0 failed (226 records), `odd-citations.test.sh` 29 passed / 0 failed (226 records, 1492 citations). No migration
 and no new index are in the diff.
+
+**L6** — The work is two commits on `feat/sales-period-cut-by-shift`, and the boundary is here because the branch
+is past the ~400-line slice: slice one carries the endpoint — the four response records, `SalesReportService`'s
+three statements plus the reused `TOTALS`, the controller path, the `AGENTS.md` section and this record (497
+authored lines); slice two carries the suite alone (`SalesReportShiftCutIntegrationTest`, 865 lines). No commit
+id is recorded here: the record proves provenance by content (rule 8), and the branch commit is derived with
+`git log` when the pull request is opened.
