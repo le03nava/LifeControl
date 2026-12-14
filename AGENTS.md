@@ -329,6 +329,26 @@ pueden ver: el corte agrupa por tienda y el reporte por ítem por variante, y ni
 
 ---
 
+## Reporte de ventas por cliente (`/sales-reports/by-customer`)
+
+Quién compra, cuánto deja y si el ingreso del rango es negocio nuevo o los mismos de siempre, con la venta de
+mostrador aparte porque **no es un cliente**. `odd/tasks/sales-report-by-customer.md` (issue #1122).
+
+| Regla | Valor |
+|-------|-------|
+| Dónde vive | `GET /api/companies/{companyId}/sales-reports/by-customer`, en el mismo controlador y el mismo paquete `salesreport`, con `@Transactional(readOnly = true)` en el método público — la RLS la instala `TenantScopeJpaTransactionManager#doBegin`, así que una sentencia fuera de esa transacción lee sin alcance. **No hay migración**: `V118` ya siembra `SALESREPORT` para el paquete |
+| Qué cuenta como venta | Sólo `COMPLETED`, sobre `sales_orders.order_date` con la misma ventana semiabierta que sus tres hermanos, y el mismo `deletedOrderCount` que el corte: una orden borrada lógicamente no devolvió su plata, así que sigue adentro y se nombra — es lo que hace que los dos reconcilien |
+| El bucket | Uno por `(moneda, cliente)` con `orderCount`, `totalAmount`, `averageTicket`, `firstPurchase`, `lastPurchase` y `returning`, más `deletedOrderCount` |
+| El nombre del cliente se une, no se copia | `sales_orders` no tiene snapshot del nombre, así que `customers` es la única fuente: `LEFT JOIN customers` por la composite key de `V106`, y `enabled` **no** se filtra — un cliente deshabilitado igual resuelve su nombre en su historia. Es la excepción declarada a la regla del snapshot del reporte por ítem: ahí había snapshot, acá no hay otro lado del que leer |
+| La venta de mostrador es un bucket propio | `customer_id IS NULL` es un hecho de la venta —nadie a quién facturar— y no un valor faltante: `V105` borró a propósito el `'Cliente General'` sembrado. Va en su propia lista `counterSales`, una por moneda, **nunca** plegada a un cliente y **nunca** con nombre ni id |
+| La primera y la última compra son de por vida | `firstPurchase` y `lastPurchase` son el mínimo y el máximo `order_date` de las órdenes `COMPLETED` del cliente **en todo el tenant**, no del rango: leerlas adentro del rango imprimiría las mismas dos fechas para todos y dejaría a todos por nuevos |
+| Nuevo contra recurrente | `returning` es `firstPurchase < from` — el límite queda **fuera** del rango: una compra anterior al rango lo hace recurrente, una anterior que no está `COMPLETED` no, y con `from` abierto nadie es recurrente porque el rango arranca en el principio |
+| Ninguna moneda se suma a otra | Un bucket por `(moneda, cliente)` y un total por moneda. `totals` es su **propia** sentencia y nunca un pliegue de los buckets ni de las ventas de mostrador, así que `Σ buckets + counterSales = totals` y su igualdad contra los totales del corte al grano `(moneda)` son reconciliaciones que el test fija |
+| La pantalla | `/reports/by-customer`, hija de `/reports`, que admite `lc-admin` y `lc-sales`. Cada cifra usa `MoneyPipe` con la moneda de **su** bucket, la venta de mostrador se imprime en una tabla aparte —señalada como que no es un cliente y sin nombre— y mientras la lectura está pendiente no se imprime ninguna cifra. La pantalla dice en su propio texto que la primera y la última compra son de por vida |
+| Lo que **no** cubre | Superficie de CRM, cohortes de retención, lealtad y exportar datos de contacto más allá de lo que `customers` ya expone. Tampoco el roll-up a producto ni una comparación entre rangos: el reconocimiento de un cliente es un hecho de su historia, no un corte de dos períodos |
+
+---
+
 ## Tasas de impuesto por región (`tax_rate`)
 
 El IVA 8% de la región fronteriza y el 16% del resto del país son **el mismo impuesto con otra tasa**, y lo que
