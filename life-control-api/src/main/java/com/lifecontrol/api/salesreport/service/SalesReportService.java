@@ -16,6 +16,10 @@ import com.lifecontrol.api.salesreport.dto.SalesPeriodCutResponse;
 import com.lifecontrol.api.salesreport.dto.SalesPeriodCutStateCountResponse;
 import com.lifecontrol.api.salesreport.dto.SalesPeriodCutTotalsResponse;
 import com.lifecontrol.api.salesreport.dto.SalesPeriodCutUnplacedPaymentsResponse;
+import com.lifecontrol.api.salesreport.dto.SalesShiftCutBucketResponse;
+import com.lifecontrol.api.salesreport.dto.SalesShiftCutMisplacedOrderResponse;
+import com.lifecontrol.api.salesreport.dto.SalesShiftCutResponse;
+import com.lifecontrol.api.salesreport.dto.SalesShiftCutUnassignedResponse;
 import com.lifecontrol.api.salesreport.dto.SalesTaxBucketResponse;
 import com.lifecontrol.api.salesreport.dto.SalesTaxCancelledLinesResponse;
 import com.lifecontrol.api.salesreport.dto.SalesTaxDiscountResponse;
@@ -234,6 +238,101 @@ public class SalesReportService {
                AND o.order_date >= ? AND o.order_date < ?
              GROUP BY o.status
              ORDER BY o.status
+            """;
+
+    /**
+     * One bucket per {@code (currency, store, shift)} over the completed orders of the range — {@code S1}, {@code
+     * S2} of {@code odd/tasks/sales-report-period-cut-by-shift.md}.
+     *
+     * <p><b>The shift is joined through the document's own store, and that join is the whole rule.</b>
+     * {@code shifts} carries no {@code company_id} ({@code V1:448-458}), so the tenant enters only through
+     * {@code company_stores}: {@code sh.company_store_id = o.company_store_id} is what makes a shift belong to
+     * this store and this company at once. A sale whose {@code shift_id} names another store's shift matches no
+     * row here at all and is named by {@link #SHIFT_MISPLACED_ORDERS} instead of being folded into a bucket it
+     * does not belong to ({@code S5}).</p>
+     *
+     * <p><b>{@code shifts.status} and {@code shifts.enabled} are not filtered.</b> Closing a shift is the moment
+     * its takings are read, so a closed shift must report them; a disabled shift is counted the way a logically
+     * deleted document is — inside the money, with the row still named by its id and its {@code opened_at}.</p>
+     *
+     * <p><b>Its own statement, never a fold of {@link #BUCKETS}.</b> The two group the same predicate at two
+     * grains, so a defect in a shift bucket disagrees with the store bucket instead of becoming it ({@code S6}).
+     * The money columns are the cut's own, read as stored.</p>
+     */
+    private static final String SHIFT_BUCKETS = """
+            SELECT btrim(o.currency) AS currency,
+                   o.company_store_id AS store_id,
+                   s.store_name AS store_name,
+                   o.shift_id AS shift_id,
+                   sh.opened_at AS opened_at,
+                   count(*) AS order_count,
+                   count(*) FILTER (WHERE NOT o.enabled) AS deleted_order_count,
+                   sum(o.subtotal) AS subtotal,
+                   sum(o.discount_total) AS discount_total,
+                   sum(o.tax_total) AS tax_total,
+                   sum(o.rounding_adjustment) AS rounding_adjustment,
+                   sum(o.total_amount) AS total_amount
+              FROM sales_orders o
+              JOIN shifts sh ON sh.id = o.shift_id AND sh.company_store_id = o.company_store_id
+              LEFT JOIN company_stores s ON s.company_id = o.company_id AND s.id = o.company_store_id
+             WHERE o.company_id = ? AND o.status = 'COMPLETED'
+               AND o.order_date >= ? AND o.order_date < ?
+               AND o.shift_id IS NOT NULL
+             GROUP BY btrim(o.currency), o.company_store_id, s.store_name, o.shift_id, sh.opened_at
+             ORDER BY btrim(o.currency), s.store_name, o.company_store_id, sh.opened_at, o.shift_id
+            """;
+
+    /**
+     * The completed documents of the range whose {@code shift_id} is null, counted per {@code (currency,
+     * store)} — {@code ordersWithoutShift} of {@code S4}.
+     *
+     * <p>A count with its money and never a bucket with a null shift: a null shift printed as a bucket reads
+     * like a value ({@code S4}). The {@code total_amount} is what makes the range reconcile, because these
+     * documents are in {@link #TOTALS} and in no bucket.</p>
+     */
+    private static final String SHIFT_UNASSIGNED = """
+            SELECT btrim(o.currency) AS currency,
+                   o.company_store_id AS store_id,
+                   s.store_name AS store_name,
+                   count(*) AS order_count,
+                   count(*) FILTER (WHERE NOT o.enabled) AS deleted_order_count,
+                   sum(o.total_amount) AS total_amount
+              FROM sales_orders o
+              LEFT JOIN company_stores s ON s.company_id = o.company_id AND s.id = o.company_store_id
+             WHERE o.company_id = ? AND o.status = 'COMPLETED'
+               AND o.order_date >= ? AND o.order_date < ?
+               AND o.shift_id IS NULL
+             GROUP BY btrim(o.currency), o.company_store_id, s.store_name
+             ORDER BY btrim(o.currency), s.store_name, o.company_store_id
+            """;
+
+    /**
+     * The completed documents of the range whose {@code shift_id} names a shift of a <b>different</b> store —
+     * {@code S5}.
+     *
+     * <p>Named one row per document, with both stores and the money, so the remainder of the reconciliation has
+     * an owner and a correction has an id to look at. The complement of {@link #SHIFT_BUCKETS}'s join: the same
+     * predicate, negated, which is why the two cannot leave a document unaccounted for.</p>
+     */
+    private static final String SHIFT_MISPLACED_ORDERS = """
+            SELECT o.id AS order_id,
+                   o.order_number AS order_number,
+                   o.company_store_id AS store_id,
+                   s.store_name AS store_name,
+                   o.shift_id AS shift_id,
+                   sh.company_store_id AS shift_store_id,
+                   ss.store_name AS shift_store_name,
+                   btrim(o.currency) AS currency,
+                   o.total_amount AS total_amount
+              FROM sales_orders o
+              JOIN shifts sh ON sh.id = o.shift_id
+              LEFT JOIN company_stores s ON s.company_id = o.company_id AND s.id = o.company_store_id
+              LEFT JOIN company_stores ss ON ss.company_id = o.company_id AND ss.id = sh.company_store_id
+             WHERE o.company_id = ? AND o.status = 'COMPLETED'
+               AND o.order_date >= ? AND o.order_date < ?
+               AND o.shift_id IS NOT NULL
+               AND sh.company_store_id <> o.company_store_id
+             ORDER BY o.order_date, o.id
             """;
 
     /**
@@ -697,6 +796,116 @@ public class SalesReportService {
                 range.toExclusive());
 
         return new SalesPeriodCutResponse(companyId, from, to, buckets, totals, states, unplaced);
+    }
+
+    /**
+     * The period cut at the shift grain: one bucket per {@code (currency, store, shift)}, one total per currency
+     * from its own statement, the documents with no shift counted beside them, and the documents whose shift
+     * belongs to another store named instead of dropped ({@code S1}–{@code S8} of
+     * {@code odd/tasks/sales-report-period-cut-by-shift.md}).
+     *
+     * <p><b>Why this method is transactional, in the same words as the sibling.</b> Row-level security is
+     * installed into the database session by {@code TenantScopeJpaTransactionManager#doBegin}, and a
+     * {@code JdbcTemplate} statement inside that transaction reuses the bound connection and therefore inherits
+     * the scope. A statement <b>outside</b> a transaction borrows another pooled connection and reads with
+     * <b>no</b> scope — {@code ADR-0008} decision 9's failure: a report read that way comes back empty and looks
+     * like a period that took nothing. {@code shifts} answers to no policy of its own ({@code V53:108-144} lists
+     * the armed tables and it is absent, because it has no company column), so the tenant enters through
+     * {@code sales_orders} and the shift is joined through the document's own store: an unarmed table read
+     * through an armed one is bounded by the armed one, and only while the transaction is.</p>
+     *
+     * <p><b>Four statements, and why they are not one.</b> {@link #SHIFT_BUCKETS} groups by {@code (currency,
+     * store, shift)}; {@link #TOTALS} is the cut's own per-currency statement, reused verbatim, so the two
+     * grainings reconcile against one authority instead of two; {@link #SHIFT_UNASSIGNED} and
+     * {@link #SHIFT_MISPLACED_ORDERS} are the two populations that are in no bucket, each with its own shape.
+     * All four run in one read-only transaction, so they read one tenant and one snapshot.</p>
+     *
+     * @param companyId the company whose shifts are read; another company's is a 403
+     * @param from the first business date of the range, inclusive, or {@code null} for an open start
+     * @param to the last business date of the range, inclusive, or {@code null} for an open end
+     * @return the whole range in one response — a bucket per shift, the totals per currency and the two
+     *     populations that belong to no bucket
+     * @throws InvalidSalesReportRangeException when the end is before the start, naming both dates
+     */
+    @Transactional(readOnly = true)
+    public SalesShiftCutResponse shiftCut(UUID companyId, LocalDate from, LocalDate to) {
+        currentUserContext.verifyCompanyAccess(companyId);
+        var range = range(from, to);
+
+        var buckets = jdbc.query(
+                SHIFT_BUCKETS,
+                (result, index) -> {
+                    var orderCount = result.getLong("order_count");
+                    var totalAmount = result.getBigDecimal("total_amount");
+                    return new SalesShiftCutBucketResponse(
+                            result.getString("currency"),
+                            result.getObject("store_id", UUID.class),
+                            result.getString("store_name"),
+                            result.getObject("shift_id", UUID.class),
+                            result.getObject("opened_at", LocalDateTime.class),
+                            orderCount,
+                            result.getLong("deleted_order_count"),
+                            result.getBigDecimal("subtotal"),
+                            result.getBigDecimal("discount_total"),
+                            result.getBigDecimal("tax_total"),
+                            result.getBigDecimal("rounding_adjustment"),
+                            totalAmount,
+                            averageTicket(totalAmount, orderCount));
+                },
+                companyId,
+                range.from(),
+                range.toExclusive());
+
+        var totals = jdbc.query(
+                TOTALS,
+                (result, index) -> {
+                    var orderCount = result.getLong("order_count");
+                    var totalAmount = result.getBigDecimal("total_amount");
+                    return new SalesPeriodCutTotalsResponse(
+                            result.getString("currency"),
+                            orderCount,
+                            result.getLong("deleted_order_count"),
+                            result.getBigDecimal("subtotal"),
+                            result.getBigDecimal("discount_total"),
+                            result.getBigDecimal("tax_total"),
+                            result.getBigDecimal("rounding_adjustment"),
+                            totalAmount,
+                            averageTicket(totalAmount, orderCount));
+                },
+                companyId,
+                range.from(),
+                range.toExclusive());
+
+        var unassigned = jdbc.query(
+                SHIFT_UNASSIGNED,
+                (result, index) -> new SalesShiftCutUnassignedResponse(
+                        result.getString("currency"),
+                        result.getObject("store_id", UUID.class),
+                        result.getString("store_name"),
+                        result.getLong("order_count"),
+                        result.getLong("deleted_order_count"),
+                        result.getBigDecimal("total_amount")),
+                companyId,
+                range.from(),
+                range.toExclusive());
+
+        var misplaced = jdbc.query(
+                SHIFT_MISPLACED_ORDERS,
+                (result, index) -> new SalesShiftCutMisplacedOrderResponse(
+                        result.getObject("order_id", UUID.class),
+                        result.getString("order_number"),
+                        result.getObject("store_id", UUID.class),
+                        result.getString("store_name"),
+                        result.getObject("shift_id", UUID.class),
+                        result.getObject("shift_store_id", UUID.class),
+                        result.getString("shift_store_name"),
+                        result.getString("currency"),
+                        result.getBigDecimal("total_amount")),
+                companyId,
+                range.from(),
+                range.toExclusive());
+
+        return new SalesShiftCutResponse(companyId, from, to, buckets, totals, unassigned, misplaced);
     }
 
     /**
