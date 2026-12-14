@@ -11,6 +11,7 @@ import com.lifecontrol.api.fiscal.exception.FiscalLineKeyMissingException;
 import com.lifecontrol.api.fiscal.exception.FiscalPaymentFormNotStateableException;
 import com.lifecontrol.api.fiscal.exception.FiscalReceiverContradictionException;
 import com.lifecontrol.api.fiscal.exception.FiscalReceiverDivergenceException;
+import com.lifecontrol.api.fiscal.exception.FiscalReceiverDomicileMismatchException;
 import com.lifecontrol.api.fiscal.exception.FiscalReceiverProfileIncompleteException;
 import com.lifecontrol.api.fiscal.exception.FiscalReceiverShapeInvalidException;
 import com.lifecontrol.api.fiscal.exception.FiscalSaleNotCompletedException;
@@ -631,6 +632,69 @@ class FiscalDocumentSnapshotWriterIntegrationTest extends AbstractPostgresIntegr
         assertThat(customersWith(INLINE_RFC))
                 .as("a refused shape creates no customer either")
                 .isZero();
+    }
+
+    // ──────────────────────────────────────
+    // #1112 — the generic receiver's domicile (S1-S3)
+    // ──────────────────────────────────────
+
+    @Test
+    @DisplayName("S1: a generic receiver whose fiscal postal code differs from the place of issue is refused "
+            + "naming both values and both origins, and writes nothing")
+    void aGenericReceiverWithADifferentFiscalZipCodeIsRefused() {
+        for (var rfc : List.of("XAXX010101000", "XEXX010101000", "xaxx010101000")) {
+            jdbc.update("UPDATE customers SET rfc = ?, fiscal_zip_code = ? WHERE id = ?", rfc, RECEIVER_ZIP, customer);
+            forgetCatalogReads();
+
+            assertThatThrownBy(() -> writer.createDraft(sale, ATTEMPT))
+                    .as("generic receiver RFC %s must have its fiscal zip equal the place of issue", rfc)
+                    .isInstanceOf(FiscalReceiverDomicileMismatchException.class)
+                    .hasMessageContaining(rfc)
+                    .hasMessageContaining(sale.toString())
+                    .hasMessageContaining(RECEIVER_ZIP)
+                    .hasMessageContaining(ISSUER_ZIP)
+                    .hasMessageContaining("customers.fiscal_zip_code")
+                    .hasMessageContaining("companies.fiscal_zip_code");
+        }
+
+        assertThat(totalDocuments())
+                .as("a generic receiver whose postal code contradicts the place of issue is refused before the "
+                        + "first write")
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("S2: a generic receiver whose fiscal postal code equals the place of issue proceeds, and the "
+            + "draft states both values")
+    void aGenericReceiverWithTheSameFiscalZipCodeProceeds() {
+        jdbc.update(
+                "UPDATE customers SET rfc = ?, fiscal_zip_code = ? WHERE id = ?",
+                "XAXX010101000",
+                ISSUER_ZIP,
+                customer);
+        forgetCatalogReads();
+
+        var draft = writer.createDraft(sale, ATTEMPT);
+
+        assertThat(draft.written()).isTrue();
+        var document = row(draft.id());
+        assertThat(document.get("receptor_zip_code")).isEqualTo(ISSUER_ZIP);
+        assertThat(document.get("lugar_expedicion")).isEqualTo(ISSUER_ZIP);
+        assertThat(totalDocuments()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("S3: a non-generic receiver whose fiscal postal code differs from the place of issue still proceeds")
+    void aNonGenericReceiverWithADifferentFiscalZipCodeProceeds() {
+        assertThat(RECEIVER_ZIP).isNotEqualTo(ISSUER_ZIP);
+
+        var draft = writer.createDraft(sale, ATTEMPT);
+
+        assertThat(draft.written()).isTrue();
+        var document = row(draft.id());
+        assertThat(document.get("receptor_zip_code")).isEqualTo(RECEIVER_ZIP);
+        assertThat(document.get("lugar_expedicion")).isEqualTo(ISSUER_ZIP);
+        assertThat(totalDocuments()).isEqualTo(1);
     }
 
     // ──────────────────────────────────────

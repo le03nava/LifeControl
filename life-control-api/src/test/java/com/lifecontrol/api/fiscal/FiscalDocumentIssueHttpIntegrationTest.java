@@ -412,6 +412,62 @@ class FiscalDocumentIssueHttpIntegrationTest extends AbstractPostgresIntegration
     }
 
     // ──────────────────────────────────────
+    // #1112 — the generic receiver's domicile (S1-S2)
+    // ──────────────────────────────────────
+
+    @Test
+    @DisplayName("#1112/S1: a generic receiver whose fiscal postal code differs from the place of issue is a "
+            + "400 naming both values and both origins, and writes no document")
+    void aGenericReceiverWithADifferentFiscalZipCodeIs400() throws Exception {
+        jdbc.update("UPDATE customers SET rfc = 'XAXX010101000' WHERE id = ?", seed.customer());
+
+        mockMvc.perform(post(ISSUE_URL)
+                        .with(token(seed.company()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload(seed.sale(), ATTEMPT)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message", containsString(FiscalDocumentSeed.RECEIVER_ZIP)))
+                .andExpect(jsonPath("$.message", containsString(FiscalDocumentSeed.ISSUER_ZIP)))
+                .andExpect(jsonPath("$.message", containsString("customers.fiscal_zip_code")))
+                .andExpect(jsonPath("$.message", containsString("companies.fiscal_zip_code")));
+
+        assertThat(documentsOfTheCompany())
+                .as("the mismatch is refused before the first write")
+                .isZero();
+        assertThat(FiscalStampProviderTestConfiguration.PROVIDER.invocations())
+                .as("and the provider is never called for a document the authority would refuse")
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("#1112/S2: a generic receiver whose fiscal postal code equals the place of issue proceeds to the "
+            + "provider and is stamped")
+    void aGenericReceiverWithTheSameFiscalZipCodeIsStamped() throws Exception {
+        jdbc.update(
+                "UPDATE customers SET rfc = 'XAXX010101000', fiscal_zip_code = ? WHERE id = ?",
+                FiscalDocumentSeed.ISSUER_ZIP,
+                seed.customer());
+
+        mockMvc.perform(post(ISSUE_URL)
+                        .with(token(seed.company()))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload(seed.sale(), ATTEMPT)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("STAMPED"))
+                .andExpect(jsonPath("$.uuidFiscal").isNotEmpty())
+                .andExpect(jsonPath("$.stampedByThisAttempt").value(true));
+
+        assertThat(FiscalStampProviderTestConfiguration.PROVIDER.invocations())
+                .as("the matching pair reaches the provider")
+                .isEqualTo(1);
+        var document = jdbc.queryForMap(
+                "SELECT * FROM fiscal_document WHERE company_id = ? AND source_id = ?", seed.company(), seed.sale());
+        assertThat(document.get("receptor_rfc")).isEqualTo("XAXX010101000");
+        assertThat(document.get("receptor_zip_code")).isEqualTo(FiscalDocumentSeed.ISSUER_ZIP);
+        assertThat(document.get("lugar_expedicion")).isEqualTo(FiscalDocumentSeed.ISSUER_ZIP);
+    }
+
+    // ──────────────────────────────────────
     // the fixtures
     // ──────────────────────────────────────
 
