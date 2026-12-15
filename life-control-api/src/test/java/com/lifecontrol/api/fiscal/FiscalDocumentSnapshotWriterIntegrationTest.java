@@ -654,7 +654,7 @@ class FiscalDocumentSnapshotWriterIntegrationTest extends AbstractPostgresIntegr
                     .hasMessageContaining(RECEIVER_ZIP)
                     .hasMessageContaining(ISSUER_ZIP)
                     .hasMessageContaining("customers.fiscal_zip_code")
-                    .hasMessageContaining("companies.fiscal_zip_code");
+                    .hasMessageContaining("place of issue");
         }
 
         assertThat(totalDocuments())
