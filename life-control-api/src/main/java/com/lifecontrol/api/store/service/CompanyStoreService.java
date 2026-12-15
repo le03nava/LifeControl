@@ -192,6 +192,7 @@ public class CompanyStoreService {
                 .storeName(request.storeName())
                 .email(request.email())
                 .phoneNumber(request.phoneNumber())
+                .fiscalZipCode(request.fiscalZipCode())
                 .address(address)
                 .enabled(true)
                 .build();
@@ -249,6 +250,9 @@ public class CompanyStoreService {
         }
         if (request.phoneNumber() != null) {
             store.setPhoneNumber(request.phoneNumber());
+        }
+        if (request.fiscalZipCode() != null) {
+            store.setFiscalZipCode(request.fiscalZipCode());
         }
 
         // Handle address (dual-path)
@@ -358,6 +362,7 @@ public class CompanyStoreService {
                 store.getStoreName(),
                 store.getEmail(),
                 store.getPhoneNumber(),
+                store.getFiscalZipCode(),
                 buildAddressResponse(store),
                 store.getEnabled(),
                 store.getCreatedAt(),
