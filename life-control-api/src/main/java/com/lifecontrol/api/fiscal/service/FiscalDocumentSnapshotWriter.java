@@ -40,6 +40,8 @@ import com.lifecontrol.api.salesorder.model.SalesOrderState;
 import com.lifecontrol.api.salesorder.repository.SalePaymentRepository;
 import com.lifecontrol.api.salesorder.repository.SalesOrderItemRepository;
 import com.lifecontrol.api.salesorder.repository.SalesOrderRepository;
+import com.lifecontrol.api.store.model.CompanyStore;
+import com.lifecontrol.api.store.repository.CompanyStoreRepository;
 import com.lifecontrol.api.tax.repository.TaxCodeRepository;
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -77,7 +79,9 @@ import org.springframework.util.StringUtils;
  *       {@code odd/tasks/sale-receiver-at-issue.md}): an existing {@code customerId}, or the five inline fiscal
  *       facts, which also leave behind the {@code customers} row the next sale reuses;</li>
  *   <li>the <b>issuer</b> comes from the company — {@code emisor_rfc}, its legal name, its regime, and
- *       {@code lugar_expedicion} from {@code companies.fiscal_zip_code} (S1 + S9, {@code L6}(b));</li>
+ *       {@code lugar_expedicion} from the <b>effective place of issue</b>: the sale's store's declared
+ *       {@code company_stores.fiscal_zip_code} when it has one, and {@code companies.fiscal_zip_code} when the
+ *       store declares none (ADR-0009, {@code S1} + {@code S9}, {@code L6}(b));</li>
  *   <li>the <b>money</b> is the sale's four parts and its currency, with {@code tax_withheld} at zero because
  *       withholding is {@code T9}'s decision and not this slice's;</li>
  *   <li>each <b>line</b> is one enabled sale line: its own sale-line id, the product's fiscal key and the
@@ -168,6 +172,7 @@ public class FiscalDocumentSnapshotWriter {
     private final CustomerRepository customerRepository;
     private final CustomerService customerService;
     private final CompanyRepository companyRepository;
+    private final CompanyStoreRepository companyStoreRepository;
     private final ProductVariantRepository productVariantRepository;
     private final ProductRepository productRepository;
     private final MeasureUnitRepository measureUnitRepository;
@@ -184,6 +189,7 @@ public class FiscalDocumentSnapshotWriter {
             CustomerRepository customerRepository,
             CustomerService customerService,
             CompanyRepository companyRepository,
+            CompanyStoreRepository companyStoreRepository,
             ProductVariantRepository productVariantRepository,
             ProductRepository productRepository,
             MeasureUnitRepository measureUnitRepository,
@@ -198,6 +204,7 @@ public class FiscalDocumentSnapshotWriter {
         this.customerRepository = customerRepository;
         this.customerService = customerService;
         this.companyRepository = companyRepository;
+        this.companyStoreRepository = companyStoreRepository;
         this.productVariantRepository = productVariantRepository;
         this.productRepository = productRepository;
         this.measureUnitRepository = measureUnitRepository;
@@ -315,14 +322,18 @@ public class FiscalDocumentSnapshotWriter {
         var company = requireCompany(sale.getCompanyId());
         var documentReceiver = requireReceiver(sale, receiver);
         requireIssuer(company);
-        requireGenericReceiverDomicile(sale, documentReceiver, company);
+        // The effective place of issue is resolved once, after the issuer profile is known and before the first
+        // write: the domicile refusal below and the frozen column have to be the same value (ADR-0009 P4), and a
+        // store row it reads leaves nothing behind when a later refusal aborts the attempt.
+        var lugarExpedicion = effectivePlaceOfIssue(sale, company);
+        requireGenericReceiverDomicile(sale, documentReceiver, lugarExpedicion);
         var lines = snapshotLines(sale);
         // Resolved after the replay, because a document that already exists states the catalogs as they stood, and
         // before the first write, because this is the one catalog read whose absence makes the document
         // unstampable rather than merely incomplete (S3).
         var formaPago = requirePaymentForm(sale);
 
-        var document = writeDocument(sale, company, documentReceiver, key, statedActor, formaPago);
+        var document = writeDocument(sale, company, documentReceiver, key, statedActor, formaPago, lugarExpedicion);
         writeLines(document, lines);
 
         logger.info(
@@ -422,6 +433,32 @@ public class FiscalDocumentSnapshotWriter {
                 .findById(companyId)
                 .orElseThrow(() -> new IllegalStateException("Sale of company " + companyId
                         + " is visible and the company is not: the document cannot state an issuer."));
+    }
+
+    /**
+     * The place of issue the document of this sale states ({@code LugarExpedicion}) — ADR-0009's rule, in one
+     * place.
+     *
+     * <p><b>The store that sold declares it, or the company does.</b> When the sale's store declares a non-blank
+     * {@code company_stores.fiscal_zip_code} ({@code V119}), that zip is the effective place of issue; when the
+     * store declares none — or the sale names no store — it is {@code companies.fiscal_zip_code}, exactly as it
+     * was before ADR-0009. The value is resolved here so the frozen column and the generic-receiver refusal below
+     * cannot disagree (ADR-0009 P4), and it is resolved after {@link #requireIssuer} so a company that cannot
+     * issue at all keeps its own refusal and never looks at a store.</p>
+     *
+     * <p><b>Not the store's address.</b> {@code company_stores.address_id} is a free-form shipping address and
+     * is deliberately not read; the fiscal postal code is its own column, the way companies and customers keep it
+     * (ADR-0009, rejected alternatives).</p>
+     */
+    private String effectivePlaceOfIssue(SalesOrder sale, Company company) {
+        if (sale.getCompanyStoreId() == null) {
+            return company.getFiscalZipCode();
+        }
+        return companyStoreRepository
+                .findById(sale.getCompanyStoreId())
+                .map(CompanyStore::getFiscalZipCode)
+                .filter(StringUtils::hasText)
+                .orElseGet(company::getFiscalZipCode);
     }
 
     /**
@@ -726,8 +763,16 @@ public class FiscalDocumentSnapshotWriter {
     }
 
     /**
-     * Refuses a generic receiver whose fiscal postal code differs from the company's place of issue ({@code S1}
-     * and {@code D3} of {@code odd/tasks/generic-receiver-domicile.md}, issue {@code #1112}).
+     * Refuses a generic receiver whose fiscal postal code differs from the <b>effective place of issue</b>
+     * ({@code S1} and {@code D3} of {@code odd/tasks/generic-receiver-domicile.md}, issue {@code #1112};
+     * ADR-0009 P4).
+     *
+     * <p><b>Why the effective place of issue and not the company's zip.</b> The authority's {@code CFDI40149}
+     * requires {@code DomicilioFiscalReceptor} to equal {@code LugarExpedicion}, and since ADR-0009 the document's
+     * {@code LugarExpedicion} is the sale store's zip when the store declares one. Comparing against
+     * {@code companies.fiscal_zip_code} would let the two rules contradict — accepting a receiver the authority
+     * refuses, or refusing one it accepts — so the comparison is handed the same value that is frozen into the
+     * row.</p>
      *
      * <p><b>Why only the two generic RFCs.</b> The authority's {@code CFDI40149} requires
      * {@code DomicilioFiscalReceptor} to equal {@code LugarExpedicion} when the receiver is "público en general"
@@ -738,13 +783,13 @@ public class FiscalDocumentSnapshotWriter {
      * place of issue is a value and not an omission), and no line or document has been written yet — a refused
      * attempt leaves nothing behind and never reaches the provider.</p>
      */
-    private static void requireGenericReceiverDomicile(SalesOrder sale, Customer receiver, Company company) {
+    private static void requireGenericReceiverDomicile(SalesOrder sale, Customer receiver, String lugarExpedicion) {
         if (!GENERIC_RECEIVER_RFCS.contains(normalizedRfc(receiver.getRfc()))) {
             return;
         }
-        if (!Objects.equals(receiver.getFiscalZipCode(), company.getFiscalZipCode())) {
+        if (!Objects.equals(receiver.getFiscalZipCode(), lugarExpedicion)) {
             throw new FiscalReceiverDomicileMismatchException(
-                    sale.getId(), receiver.getRfc(), receiver.getFiscalZipCode(), company.getFiscalZipCode());
+                    sale.getId(), receiver.getRfc(), receiver.getFiscalZipCode(), lugarExpedicion);
         }
     }
 
@@ -896,7 +941,8 @@ public class FiscalDocumentSnapshotWriter {
             Customer customer,
             String attemptKey,
             String statedActor,
-            String formaPago) {
+            String formaPago,
+            String lugarExpedicion) {
         var subtotal = sale.getSubtotal();
         var discount = sale.getDiscountTotal();
         var taxTransferred = sale.getTaxTotal();
@@ -918,7 +964,7 @@ public class FiscalDocumentSnapshotWriter {
         document.setEmisorRfc(company.getRfc());
         document.setEmisorName(company.getRazonSocial());
         document.setEmisorRegimen(company.getRegimenFiscal());
-        document.setLugarExpedicion(company.getFiscalZipCode());
+        document.setLugarExpedicion(lugarExpedicion);
         document.setCurrency(currencyOf(sale));
         // The one fact of the snapshot that Java writes instead of the schema: `V109` gives `forma_pago` no default,
         // because a default would be a code invented for a method nobody declared (`V117`).
