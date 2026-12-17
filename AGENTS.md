@@ -398,6 +398,21 @@ La tasa se resuelve por **tienda** (sección anterior) y el lugar de expedición
 | El API | `POST`/`PUT` de tiendas aceptan `fiscalZipCode` opcional (mismo mensaje `fiscalZipCode must be five digits (SAT postal code)`); `null` en el `PUT` deja el valor guardado y un blank se normaliza a `null` |
 | Lo que **no** cubre | No hay pantalla del campo en Angular (el issue declara `life-control-api` como componente afectado), ni catálogo de códigos postales o zonas fronterizas —el PAC sigue validando el par—, ni re-timbrado de documentos históricos, ni compras: los documentos fiscales derivan sólo de órdenes de venta |
 
+## Nodo `InformacionGlobal` del receptor genérico (`CfdiXmlBuilder`)
+
+Un documento a público en general no podía timbrar: con `Receptor:Rfc = XAXX010101000` la autoridad exige
+`Comprobante:InformacionGlobal` (`CFDI40130`) y el renderer abría `cfdi:Emisor` inmediatamente después de los
+atributos de `Comprobante`. `odd/tasks/informacion-global-generic-receiver.md`, issue #1113.
+
+| Regla | Valor |
+|-------|-------|
+| Dónde se escribe | En `CfdiXmlBuilder.render`, como **primer hijo** de `Comprobante`, sólo cuando el RFC congelado del receptor es genérico: `<cfdi:InformacionGlobal Periodicidad="01" Meses="MM" Año="yyyy"/>`, en el orden de atributos que el stylesheet del SAT lee (`cadenaoriginal_4_0.xslt:106`, `:117-129`) |
+| Qué receptores | Los dos RFC genéricos que ya tienen un solo dueño (`FiscalDocumentSnapshotWriter.GENERIC_RECEIVER_RFCS`: `XAXX010101000` y `XEXX010101000`), a través de `isGenericReceiverRfc`, el predicado público que el builder llama en vez de repetir un literal: un test de escaneo de fuentes falla si alguno aparece fuera de su dueño |
+| De dónde salen los valores | Del mismo instante que ya renderiza `Fecha` (`LocalDateTime.now(fiscalClock)` en `FiscalDocumentStamper.stampDraft`): `Meses` es el mes con dos dígitos y `Año` el año con cuatro. **No hay migración ni columna**: la reimpresión lee el artefacto guardado y no re-renderiza, así que el par queda congelado en los bytes sellados |
+| Por qué `01` (Diario) | El documento cubre una venta de un día; un período mayor declararía una cobertura que no tiene. El Anexo 20 sólo restringe `05` (Bimestral pide `RegimenFiscal="621"` y `Meses` 13–18), así que `01` con un mes suelto es válido y no agrega condición al régimen del emisor |
+| El documento no genérico | No escribe el nodo y sus bytes no cambian; verificado con una comparación diferencial contra la revisión base |
+| Lo que **no** cubre | La factura global mensual y su `source_type` agregado, la ventana de tickets no reclamados y cuántos se agrupan por período: siguen diferidos (`odd/tasks/sale-receiver-at-issue.md`, T6). Tampoco hay columna de período en `fiscal_document` ni se re-timbra un documento histórico |
+
 ## Pantalla de orden de compra (dos pasos)
 
 El alta y la edición dejan de ser una sola superficie con líneas adentro: la orden primero, las líneas después, cada una por su
