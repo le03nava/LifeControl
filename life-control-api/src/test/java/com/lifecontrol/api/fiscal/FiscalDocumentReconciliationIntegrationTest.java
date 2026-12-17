@@ -340,6 +340,98 @@ class FiscalDocumentReconciliationIntegrationTest extends AbstractPostgresIntegr
                 .andExpect(jsonPath("$.buckets[0].cancelledDocumentCount").value(0));
     }
 
+    @Test
+    @DisplayName("S3: a difference strictly inside one minor unit is matched, so the comparison is the bound and "
+            + "not the exact tolerance value")
+    void aDifferenceStrictlyInsideTheToleranceIsMatched() throws Exception {
+        var store = openBook("TOLERANCE-INSIDE");
+        var variant = variant("FDR TOLERANCE-INSIDE");
+
+        var sale = completed(store, variant, "2026-12-02 10:00:00", MXN);
+        var saleTax = saleMoney(sale).taxTotal();
+        var stated = saleTax.add(new BigDecimal("0.005"));
+        stamped(sale, MXN, stated);
+
+        assertThat(stated.subtract(saleTax))
+                .as("half a hundredth: inside the two-decimal currency's tolerance and different from it, so a "
+                        + "comparison written as equality against the tolerance value answers mismatched here")
+                .isEqualByComparingTo("0.005");
+
+        mockMvc.perform(get(BASE_URL, company)
+                        .param("from", "2026-12-01")
+                        .param("to", "2026-12-07")
+                        .with(caller(new String[] {"lc-sales"}, "company_id", company.toString())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.buckets", hasSize(1)))
+                .andExpect(jsonPath("$.buckets[0].currency").value(MXN))
+                .andExpect(jsonPath("$.buckets[0].stampedCount").value(1))
+                .andExpect(jsonPath("$.buckets[0].matchedCount").value(1))
+                .andExpect(jsonPath("$.buckets[0].mismatchedCount").value(0))
+                .andExpect(jsonPath("$.buckets[0].stampedTotal").value(stated.doubleValue()));
+    }
+
+    // ──────────────────────────────────────
+    // S3 — a cancelled invoice is excluded and counted once
+    // ──────────────────────────────────────
+
+    @Test
+    @DisplayName("S3/L5b: a CANCELLATION_PENDING row excludes its stamped original and is counted, because the rule "
+            + "is the pointer and not the status")
+    void aPendingCancellationExcludesAndCountsItsOriginal() throws Exception {
+        var store = openBook("PENDING-CANCEL");
+        var variant = variant("FDR PENDING-CANCEL");
+
+        var sale = completed(store, variant, "2026-12-02 10:00:00", MXN);
+        var money = saleMoney(sale);
+        var original = stamped(sale, MXN, money.taxTotal());
+        insertDocument(
+                sale,
+                "CANCELLATION_PENDING",
+                MXN,
+                money.subtotal(),
+                money.discountTotal(),
+                money.taxTotal(),
+                null,
+                null,
+                original,
+                CANCELLATION_MOTIVE);
+
+        mockMvc.perform(get(BASE_URL, company)
+                        .param("from", "2026-12-01")
+                        .param("to", "2026-12-07")
+                        .with(caller(new String[] {"lc-sales"}, "company_id", company.toString())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.buckets", hasSize(1)))
+                .andExpect(jsonPath("$.buckets[0].currency").value(MXN))
+                .andExpect(jsonPath("$.buckets[0].stampedCount").value(0))
+                .andExpect(jsonPath("$.buckets[0].stampedTotal").value(0.0))
+                .andExpect(jsonPath("$.buckets[0].neverStampedSalesCount").value(0))
+                .andExpect(jsonPath("$.buckets[0].cancelledDocumentCount").value(1));
+    }
+
+    @Test
+    @DisplayName("S2: a currency that appears only in the cancelled population still gets its own bucket")
+    void aCurrencyOnlyInTheCancelledPopulationStillGetsABucket() throws Exception {
+        var store = openBook("CANCELLED-ONLY");
+        var variant = variant("FDR CANCELLED-ONLY");
+
+        var sale = completed(store, variant, "2026-12-02 10:00:00", MXN);
+        var document = stamped(sale, MXN, saleMoney(sale).taxTotal());
+        cancel(document, sale, MXN);
+
+        mockMvc.perform(get(BASE_URL, company)
+                        .param("from", "2026-12-01")
+                        .param("to", "2026-12-07")
+                        .with(caller(new String[] {"lc-sales"}, "company_id", company.toString())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.buckets", hasSize(1)))
+                .andExpect(jsonPath("$.buckets[0].currency").value(MXN))
+                .andExpect(jsonPath("$.buckets[0].stampedCount").value(0))
+                .andExpect(jsonPath("$.buckets[0].stampedTotal").value(0.0))
+                .andExpect(jsonPath("$.buckets[0].neverStampedSalesCount").value(0))
+                .andExpect(jsonPath("$.buckets[0].cancelledDocumentCount").value(1));
+    }
+
     // ──────────────────────────────────────
     // S3 — never stamped is a population of its own
     // ──────────────────────────────────────
