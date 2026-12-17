@@ -695,6 +695,24 @@ public class FiscalDocumentSnapshotWriter {
     }
 
     /**
+     * Whether an RFC is one of the two generic receivers — "público en general" or a foreign resident
+     * ({@code D1} of {@code odd/tasks/generic-receiver-domicile.md}, issue {@code #1112}).
+     *
+     * <p><b>Why it is public.</b> The pair has exactly one owner, {@link #GENERIC_RECEIVER_RFCS}, and
+     * {@code FiscalReceiverDomicileSingleSourceTest} refuses either literal in any other production source: a
+     * second copy is free to name one RFC and forget the other, which would let a rule and the authority disagree
+     * about the same receiver. Exposing the <b>predicate</b> — and never the pair — is what lets the CFDI renderer
+     * ask the same question when it decides whether a document states {@code cfdi:InformacionGlobal}
+     * (issue {@code #1113}) without repeating a literal.</p>
+     *
+     * <p>Case-insensitive, because an RFC's case is a spelling, and null-safe, because a receiver with no RFC is
+     * simply not generic: this answers the question and never throws.</p>
+     */
+    public static boolean isGenericReceiverRfc(String rfc) {
+        return rfc != null && GENERIC_RECEIVER_RFCS.contains(normalizedRfc(rfc));
+    }
+
+    /**
      * The two issue-time checks no receiver passes without: a complete fiscal profile, and an RFC the document can
      * state.
      *
@@ -784,7 +802,7 @@ public class FiscalDocumentSnapshotWriter {
      * attempt leaves nothing behind and never reaches the provider.</p>
      */
     private static void requireGenericReceiverDomicile(SalesOrder sale, Customer receiver, String lugarExpedicion) {
-        if (!GENERIC_RECEIVER_RFCS.contains(normalizedRfc(receiver.getRfc()))) {
+        if (!isGenericReceiverRfc(receiver.getRfc())) {
             return;
         }
         if (!Objects.equals(receiver.getFiscalZipCode(), lugarExpedicion)) {
