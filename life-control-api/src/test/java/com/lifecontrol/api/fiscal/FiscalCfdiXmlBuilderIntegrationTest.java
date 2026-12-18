@@ -9,6 +9,7 @@ import com.lifecontrol.api.fiscal.model.IssuerCertificate;
 import com.lifecontrol.api.fiscal.model.IssuerSeal;
 import com.lifecontrol.api.fiscal.repository.FiscalDocumentLineRepository;
 import com.lifecontrol.api.fiscal.repository.FiscalDocumentRepository;
+import com.lifecontrol.api.fiscal.seal.CadenaOriginal;
 import com.lifecontrol.api.fiscal.service.FiscalDocumentSnapshotWriter;
 import com.lifecontrol.api.support.AbstractPostgresIntegrationTest;
 import jakarta.persistence.EntityManager;
@@ -215,6 +216,85 @@ class FiscalCfdiXmlBuilderIntegrationTest extends AbstractPostgresIntegrationTes
         assertThat(XmlFingerprint.childrenOf(sealed.getDocumentElement()))
                 .as("and every child, attribute for attribute: one seal is the whole difference")
                 .isEqualTo(XmlFingerprint.childrenOf(unsigned.getDocumentElement()));
+    }
+
+    // ──────────────────────────────────────
+    // #1113 — the generic receiver's InformacionGlobal
+    // ──────────────────────────────────────
+
+    @Test
+    @DisplayName("S3(#1113): a generic receiver states InformacionGlobal as the Comprobante's first child, with "
+            + "Periodicidad, Meses and Año stated as the attempt's instant renders them")
+    void aGenericReceiverStatesInformacionGlobalFirst() {
+        aGenericReceiver();
+        var document = parse(renderDraft(newDraft()));
+
+        var informacionGlobal = all(document, "InformacionGlobal");
+        assertThat(informacionGlobal)
+                .as("the authority requires the node when the receiver is generic (CFDI40130)")
+                .hasSize(1);
+
+        var comprobante = document.getDocumentElement();
+        assertThat(elementChildren(comprobante).get(0).getLocalName())
+                .as("the SAT stylesheet applies the InformacionGlobal template first, before CfdiRelacionados, "
+                        + "Emisor and Receptor, so the node is the Comprobante's first child")
+                .isEqualTo("InformacionGlobal");
+
+        var node = informacionGlobal.get(0);
+        assertThat(attribute(node, "Periodicidad"))
+                .as("c_Periodicidad 01 (Diario): the document covers one sale on one day")
+                .isEqualTo("01");
+        assertThat(attribute(node, "Meses"))
+                .as("c_Meses: the month of the attempt's instant, two digits")
+                .isEqualTo("11");
+        assertThat(attribute(node, "Año"))
+                .as("the year of the attempt's instant, four digits, in the attribute the stylesheet names")
+                .isEqualTo("2026");
+    }
+
+    @Test
+    @DisplayName("S3(#1113): the cadena original of a generic document states the node's three attributes between "
+            + "the Comprobante and the Emisor, and the transform still succeeds")
+    void theCadenaOriginalOfAGenericDocumentStatesTheNode() {
+        aGenericReceiver();
+        var rows = frozenRowsOf(newDraft());
+        var unsigned = builder()
+                .build(
+                        rows.document(),
+                        rows.lines(),
+                        new IssuerCertificate(SEAL.noCertificado(), SEAL.certificado()),
+                        FECHA);
+
+        var cadena = new CadenaOriginal().of(unsigned);
+
+        assertThat(cadena)
+                .as("the committed stylesheet applies InformacionGlobal right before Emisor, and the chain seals")
+                .contains("|01|11|2026|" + issuerRfc() + "|")
+                .endsWith("||");
+    }
+
+    @Test
+    @DisplayName("S3(#1113): a document with a real RFC receiver states no InformacionGlobal")
+    void aNonGenericReceiverStatesNoInformacionGlobal() {
+        var document = parse(renderDraft());
+
+        assertThat(all(document, "InformacionGlobal"))
+                .as("the node is the generic receiver's; a real RFC receiver's document carries none")
+                .isEmpty();
+    }
+
+    /**
+     * Turns the seeded receiver into a generic one whose fiscal postal code equals the place of issue, which is
+     * what {@code CFDI40149} demands before the document can reach the authority at all (#1112).
+     */
+    private void aGenericReceiver() {
+        jdbc.update(
+                "UPDATE customers SET rfc = ?, legal_name = ?, fiscal_zip_code = ? WHERE id = ?",
+                "XAXX010101000",
+                "PUBLICO EN GENERAL",
+                FiscalDocumentSeed.ISSUER_ZIP,
+                seed.customer());
+        entityManager.clear();
     }
 
     // ──────────────────────────────────────
@@ -451,6 +531,16 @@ class FiscalCfdiXmlBuilderIntegrationTest extends AbstractPostgresIntegrationTes
         var elements = scope.getElementsByTagNameNS(CFDI, localName);
         assertThat(elements.getLength()).as("cfdi:" + localName + " is present").isGreaterThanOrEqualTo(1);
         return (Element) elements.item(0);
+    }
+
+    private static List<Element> elementChildren(Element parent) {
+        var children = new ArrayList<Element>();
+        for (var child = parent.getFirstChild(); child != null; child = child.getNextSibling()) {
+            if (child instanceof Element element) {
+                children.add(element);
+            }
+        }
+        return children;
     }
 
     private static List<Element> childElements(Element parent, String localName) {

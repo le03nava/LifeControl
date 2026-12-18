@@ -52,6 +52,9 @@ public class CompanyStore extends Auditable {
     @Column(name = "phone_number")
     private String phoneNumber;
 
+    @Column(name = "fiscal_zip_code")
+    private String fiscalZipCode;
+
     @OneToOne(
             cascade = {CascadeType.PERSIST, CascadeType.MERGE},
             fetch = FetchType.LAZY)
@@ -93,6 +96,10 @@ public class CompanyStore extends Auditable {
         return phoneNumber;
     }
 
+    public String getFiscalZipCode() {
+        return fiscalZipCode;
+    }
+
     public Address getAddress() {
         return address;
     }
@@ -124,6 +131,10 @@ public class CompanyStore extends Auditable {
 
     public void setPhoneNumber(String phoneNumber) {
         this.phoneNumber = phoneNumber;
+    }
+
+    public void setFiscalZipCode(String fiscalZipCode) {
+        this.fiscalZipCode = fiscalZipCode;
     }
 
     public void setAddress(Address address) {
@@ -167,6 +178,11 @@ public class CompanyStore extends Auditable {
 
         public Builder phoneNumber(String phoneNumber) {
             store.phoneNumber = phoneNumber;
+            return this;
+        }
+
+        public Builder fiscalZipCode(String fiscalZipCode) {
+            store.fiscalZipCode = fiscalZipCode;
             return this;
         }
 
