@@ -5,6 +5,7 @@ import com.lifecontrol.api.fiscal.model.FiscalDocument;
 import com.lifecontrol.api.fiscal.model.FiscalDocumentLine;
 import com.lifecontrol.api.fiscal.model.IssuerCertificate;
 import com.lifecontrol.api.fiscal.model.IssuerSeal;
+import com.lifecontrol.api.fiscal.service.FiscalDocumentSnapshotWriter;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
@@ -100,6 +101,15 @@ public final class CfdiXmlBuilder {
      * the document is issued, which is why the attempt renders it in one configured zone ({@code L12}(c)).
      */
     private static final DateTimeFormatter FECHA = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
+
+    /** {@code Meses} of {@code cfdi:InformacionGlobal}: the attempt instant's month, two digits ({@code c_Meses}). */
+    private static final DateTimeFormatter INFORMACION_GLOBAL_MESES = DateTimeFormatter.ofPattern("MM");
+
+    /** {@code Año} of {@code cfdi:InformacionGlobal}: the attempt instant's year, four digits. */
+    private static final DateTimeFormatter INFORMACION_GLOBAL_ANIO = DateTimeFormatter.ofPattern("yyyy");
+
+    /** {@code c_Periodicidad} {@code 01}: daily, the period a one-sale document can truthfully state. */
+    private static final String PERIODICIDAD_DIARIA = "01";
 
     /** How many decimals the document's own three amounts carry: its currency's, never a literal. */
     private final int currencyMinorUnits;
@@ -210,6 +220,10 @@ public final class CfdiXmlBuilder {
         }
         xml.append(">\n");
 
+        if (FiscalDocumentSnapshotWriter.isGenericReceiverRfc(document.getReceptorRfc())) {
+            informacionGlobal(xml, fecha);
+        }
+
         xml.append("  <cfdi:Emisor");
         attribute(xml, "Rfc", document.getEmisorRfc());
         attribute(xml, "Nombre", document.getEmisorName());
@@ -233,6 +247,45 @@ public final class CfdiXmlBuilder {
         transferredTaxes(xml, document, lines);
         xml.append("</cfdi:Comprobante>\n");
         return xml.toString();
+    }
+
+    /**
+     * The {@code cfdi:InformacionGlobal} node a generic receiver's document states (issue {@code #1113}).
+     *
+     * <p><b>Why it is the {@code Comprobante}'s first child.</b> The committed SAT stylesheet applies the
+     * {@code cfdi:InformacionGlobal} template first, before {@code cfdi:CfdiRelacionados}, {@code cfdi:Emisor}
+     * and {@code cfdi:Receptor}
+     * ({@code src/main/resources/fiscal/cadenaoriginal_4_0/cadenaoriginal_4_0.xslt:106}), and its three
+     * attributes are all required ({@code :117-129}). Writing the node anywhere else would put its three values in
+     * another place of the cadena original than the one the authority seals — the stylesheet walks the document
+     * in that order, so the position is part of the statement and not a formatting choice.</p>
+     *
+     * <p><b>Why the three values come from the instant and not a stored column.</b> {@code fiscal_document}
+     * carries no periodicity, month or year column and this change adds no migration: the attempt's
+     * {@code fecha} is the one instant the document already states as {@code Fecha}, so deriving {@code Meses} and
+     * {@code Año} from it is one fact stated twice and cannot disagree with the date the authority reads. A
+     * reprint reads the stored artefact and never re-renders ({@code FiscalDocumentReprintService.java:68-111}),
+     * so nothing needs the period to survive in a column of its own.</p>
+     *
+     * <p><b>Why {@code Periodicidad="01"} (Diario).</b> The document covers one sale on one day, so a wider period
+     * — weekly, monthly, bimestral — would state a coverage it does not have. The SAT validates {@code Meses}
+     * against {@code c_Meses} and constrains only {@code 05} (Bimestral), which demands
+     * {@code RegimenFiscal="621"} and {@code Meses} in {@code 13}–{@code 18} ({@code S6}); {@code 01} with a
+     * single month is therefore a valid pair and adds no condition on the issuer's regime. The monthly aggregate
+     * document is {@code S4}'s non-goal and not this node's.</p>
+     *
+     * <p><b>Why the attribute name is written as an escape.</b> {@code Año} is the name the stylesheet reads
+     * ({@code ./@Año}, {@code cadenaoriginal_4_0.xslt:126}), and writing it as {@code "A\u00f1o"} keeps the
+     * emitted byte independent of the encoding this source file is read with — a {@code ñ} mangled by a compiler
+     * default would produce an attribute the authority does not recognise, on a document it stamps.</p>
+     */
+    private void informacionGlobal(StringBuilder xml, LocalDateTime fecha) {
+        xml.append("  <cfdi:InformacionGlobal");
+        attribute(xml, "Periodicidad", PERIODICIDAD_DIARIA);
+        attribute(xml, "Meses", INFORMACION_GLOBAL_MESES.format(fecha));
+        // "Año" escaped: the attribute name the committed stylesheet reads, encoded ASCII-safely.
+        attribute(xml, "A\u00f1o", INFORMACION_GLOBAL_ANIO.format(fecha));
+        xml.append("/>\n");
     }
 
     // ─── the concept, and the tax node the authority builds from it ────────────────────────────────────
