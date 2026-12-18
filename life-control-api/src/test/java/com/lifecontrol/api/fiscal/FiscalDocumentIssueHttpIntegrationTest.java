@@ -429,7 +429,7 @@ class FiscalDocumentIssueHttpIntegrationTest extends AbstractPostgresIntegration
                 .andExpect(jsonPath("$.message", containsString(FiscalDocumentSeed.RECEIVER_ZIP)))
                 .andExpect(jsonPath("$.message", containsString(FiscalDocumentSeed.ISSUER_ZIP)))
                 .andExpect(jsonPath("$.message", containsString("customers.fiscal_zip_code")))
-                .andExpect(jsonPath("$.message", containsString("companies.fiscal_zip_code")));
+                .andExpect(jsonPath("$.message", containsString("place of issue")));
 
         assertThat(documentsOfTheCompany())
                 .as("the mismatch is refused before the first write")

@@ -325,7 +325,26 @@ pueden ver: el corte agrupa por tienda y el reporte por ítem por variante, y ni
 | La línea cancelada se excluye **y** se nombra | Cancelar escribe sólo `status`, así que la fila conserva `enabled = true`, su impuesto derivado, su descuento y su lugar en el `tax_total` y el `discount_total` del documento. Excluirla de la plata sin nombrarla haría que el reporte discrepe en silencio del documento contra el que existe para compararse; por eso cada bucket y cada total traen `cancelledLines` —con su descuento— y el bucket de descuentos trae `cancelledDiscountTotal`, así que **lo vendido más lo cancelado es lo que el documento guarda**, y esa suma es la reconciliación. Es la resolución que `odd/tasks/sales-report-by-item.md` tomó una vez, heredada y completada en la mitad de descuento |
 | **Lo que NO hace: no reconcilia contra los documentos fiscales** | La comparación que el issue dejaba abierta **ya existe, y en la base**: un trigger diferido sobre el documento timbrado rechaza que `tax_transferred` difiera del `tax_total` de la venta (`V109:359`) y que una línea difiera de la línea vendida (`V109:433`), con la tolerancia de una unidad mínima de la moneda (`V109:352-355`). Un reporte encima de eso repetiría un invariante que el esquema no deja romper. Y el join **no es una fila por venta**: `fiscal_document` es una historia —muchos `DRAFT`, un `STAMPED` como mucho, y una fila de cancelación que copia el importe literal—, así que duplicaría una factura cancelada y leería como cero toda venta que nunca se timbró, que es la mayoría. El documento además no tiene tienda y su `tasa_o_cuota` es `NULL` en las exentas. La razón completa, con `path:line`, está en `odd/tasks/sales-report-tax-discount.md`, `L3` |
 | La pantalla | `/reports/tax-discount`, hija de `/reports`, que admite `lc-admin` y `lc-sales` desde que `S10` de `odd/tasks/sales-report-by-item.md` cerró ese hueco. Cada cifra usa `MoneyPipe` con la moneda de **su** bucket, la tasa se imprime como porcentaje leído de la fila, y mientras la lectura está pendiente no se imprime ninguna cifra. **La pantalla dice el límite fiscal en su propio texto**, no sólo en un comentario |
-| Lo que **no** cubre | La presentación de declaraciones, la DIOT, la edición de tasas (que es `/tax-rates`), reglas nuevas de impuesto y el IVA frontera 8% —que es de `tax_rate`, no de un reporte—. Tampoco un reporte de reconciliación **del lado fiscal**: su denominador serían los documentos `STAMPED` y no las ventas cobradas, y eso es otra unidad |
+| Lo que **no** cubre | La presentación de declaraciones, la DIOT, la edición de tasas (que es `/tax-rates`), reglas nuevas de impuesto y el IVA frontera 8% —que es de `tax_rate`, no de un reporte—. Tampoco un reporte de reconciliación **del lado fiscal** —eso es otra unidad, y existe desde `odd/tasks/fiscal-tax-reconciliation.md`: `GET /api/companies/{companyId}/fiscal-documents/reconciliation`, sección siguiente |
+
+---
+
+## Reconciliación del impuesto cobrado contra los documentos timbrados (`/fiscal-documents/reconciliation`)
+
+Lo que el reporte de impuestos y descuentos se negó a adivinar: cuántos documentos están timbrados, cuánto declaran y si
+todavía coinciden con su venta. `odd/tasks/fiscal-tax-reconciliation.md`, issue #1130.
+
+| Regla | Valor |
+|-------|-------|
+| Dónde vive | `GET /api/companies/{companyId}/fiscal-documents/reconciliation?from=&to=`, controlador propio en el paquete `fiscal.controller` (el proceso `FISCAL` ya está sembrado por `V111`, así que **no hay migración**) y `FiscalDocumentReconciliationService` con SQL nativo sobre `JdbcTemplate` y **`@Transactional(readOnly = true)` en el método público** — la RLS la instala `TenantScopeJpaTransactionManager#doBegin`, así que una sentencia fuera de esa transacción lee sin alcance |
+| El bucket | Uno por **moneda** con `stampedCount`, `matchedCount`, `mismatchedCount`, `stampedTotal`, `neverStampedSalesCount` y `cancelledDocumentCount`. Una moneda que aparece en cualquiera de las tres poblaciones tiene bucket (full join); un rango vacío es 200 con la lista vacía, y un rango invertido es 400 que nombra las dos fechas |
+| Qué es dinero | Sólo `status = 'STAMPED'`; un intento `DRAFT` nunca es dinero. `stampedTotal` es la suma de `tax_transferred` a escala 4, y ninguna moneda se suma a otra |
+| La factura cancelada se excluye **y** se cuenta | La fila original conserva `status = 'STAMPED'` mientras la fila de cancelación la nombra en `cancels_fiscal_document_id`; el original se excluye de la plata timbrada y se cuenta en `cancelledDocumentCount`, así que una factura cancelada no aporta dos veces. El predicado es por el nombre y no por el estado, así que una cancelación `CANCELLATION_PENDING` también excluye a su original |
+| `matched` y la tolerancia | `abs(d.tax_transferred - s.tax_total) <= power(10::numeric, -currency.minor_units)`, leída de `currency.minor_units`, nunca igualdad exacta — es la misma tolerancia del guard diferido de `V109:339-340` |
+| Nunca timbrada | `sales_orders.status = 'COMPLETED'` del rango sin ninguna fila `STAMPED` para esa venta; una venta cuyo timbrado fue cancelado **no** es «nunca timbrada» (ya se cuenta en `cancelledDocumentCount`). `enabled` no se filtra: una orden borrada lógicamente igual tomó su dinero |
+| El eje de fecha | `sales_orders.order_date`, con los mismos límites semiabiertos que los reportes de venta: `from` es el primer instante de su día y `to` es exclusivo en el primer instante del día siguiente; una cota ausente es un extremo abierto |
+| Roles | `lc-admin` y `lc-sales` en el endpoint, más la verificación de compañía del servicio (`verifyCompanyAccess`) y el filtro de tenancy del path: otra compañía es 403 |
+| Lo que **no** cubre | Re-timbrar ni cancelar nada, el PAC/proveedor, la declaración, la DIOT, reglas nuevas de impuesto y cualquier superficie de edición. **No hay pantalla**: este es el modelo de lectura, y la pantalla es otra unidad |
 
 ---
 
@@ -384,6 +403,34 @@ resolver y devolvía 16% para todo. `odd/tasks/tax-rate-region-axis.md` (issue #
 | El snapshot de la línea | No cambia: `code + rate` en la fila (`sales_order_items`, `purchase_order_details`). Con 8% y 16% ese par **identifica** de qué fila salió, que es lo que un auditor lee meses después; copiar la región sería un segundo lugar que puede discrepar de la cadena de la tienda. Dos regiones con la **misma** tasa son indistinguibles por diseño: también son el mismo importe |
 | El ABM | `POST`/`PUT` sobre `/api/companies/{companyId}/tax-rates` aceptan `regionId` opcional (ausente = toda la compañía) y el read devuelve `regionId` + `regionName`. Una región de **otra** compañía es **404** y no se guarda; el duplicado del mismo día se rechaza **por alcance** y el mensaje dice cuál lo tiene. La sucesión hereda el alcance de la fila que reemplaza: una sucesión «de toda la compañía» no puede tragarse las filas de una región |
 | Lo que **no** cubre | La pantalla existe desde `odd/tasks/configuration-tax-rates.md`: **Configuración → Impuestos** lista las tasas de la empresa con el alcance explícito, marca la fila que resuelve hoy, **declara** una tasa con el porcentaje convertido a la fracción del contrato, la **sucede** desde un día estrictamente posterior sin ofrecer nunca un editor de la fila superada, y la **retira o reincorpora** con `PATCH …/enable` bajo la etiqueta «Retirar», jamás «Eliminar». **Corregir un tipeo de valor es «retirar y volver a declarar el mismo día»**: desde `V114` la unicidad mira las filas habilitadas, así que la retirada deja de ocupar su día y una habilitada nueva entra con **201**; dos habilitadas para el mismo `(compañía, código, alcance, fecha)` siguen dando **409**, dos retiradas para el mismo día son representables y nunca resuelven, y reincorporar una fila retirada cuyo día ya fue corregido responde **409 que nombra el código y el alcance**, nunca el conflicto genérico de constraint. **Lo que sigue sin existir es mover una fila de un alcance a otro** — el alcance es `updatable = false`, igual que la fecha y la tasa — pero el alcance equivocado sí se corrige: desde #1030 retirar la última fila habilitada de una región le devuelve el código a la compañía, así que sus documentos dejan de rechazarse con gap y la corrección es «retirar y declarar en el alcance correcto» (`odd/tasks/tax-rate-region-authority.md`). No hay impuesto por **producto**: el código es del producto, la tasa no. Y no hay regla de «la región X exige tasa propia»: la autoridad de una región nace de que alguien declare una fila para ella, no de un catálogo de jurisdicciones |
+
+## Lugar de expedición de la tienda (`company_stores.fiscal_zip_code`)
+
+La tasa se resuelve por **tienda** (sección anterior) y el lugar de expedición se resolvía por **compañía**, así que una empresa con domicilio fuera de la Franja Fronteriza no podía timbrar un 8% aunque vendiera adentro: la autoridad cruza ese par y rechaza con `CFDI40999`. `odd/tasks/lugar-expedicion-from-store.md`, ADR-0009, issue #1114.
+
+| Regla | Valor |
+|-------|-------|
+| Dónde vive | `company_stores.fiscal_zip_code VARCHAR(5)` nullable, `CHECK` nombrado `ck_company_stores_fiscal_zip_code` con el mismo regex que `companies.fiscal_zip_code` (`V119`) |
+| El lugar de expedición efectivo | El de la tienda de la venta cuando la tienda lo declara; si no, `companies.fiscal_zip_code`, **exactamente hoy** (`FiscalDocumentSnapshotWriter.createDraft`) |
+| El congelado no cambia | Se escribe en `fiscal_document.lugar_expedicion` al crear el snapshot y el XML renderiza la columna; nunca se re-deriva una fila guardada (`ADR-0007`) |
+| El receptor genérico | La comprobación de domicilio (`CFDI40149`, issue #1112) compara contra el lugar de expedición **efectivo**, no contra el de la compañía a secas |
+| El API | `POST`/`PUT` de tiendas aceptan `fiscalZipCode` opcional (mismo mensaje `fiscalZipCode must be five digits (SAT postal code)`); `null` en el `PUT` deja el valor guardado y un blank se normaliza a `null` |
+| Lo que **no** cubre | No hay pantalla del campo en Angular (el issue declara `life-control-api` como componente afectado), ni catálogo de códigos postales o zonas fronterizas —el PAC sigue validando el par—, ni re-timbrado de documentos históricos, ni compras: los documentos fiscales derivan sólo de órdenes de venta |
+
+## Nodo `InformacionGlobal` del receptor genérico (`CfdiXmlBuilder`)
+
+Un documento a público en general no podía timbrar: con `Receptor:Rfc = XAXX010101000` la autoridad exige
+`Comprobante:InformacionGlobal` (`CFDI40130`) y el renderer abría `cfdi:Emisor` inmediatamente después de los
+atributos de `Comprobante`. `odd/tasks/informacion-global-generic-receiver.md`, issue #1113.
+
+| Regla | Valor |
+|-------|-------|
+| Dónde se escribe | En `CfdiXmlBuilder.render`, como **primer hijo** de `Comprobante`, sólo cuando el RFC congelado del receptor es genérico: `<cfdi:InformacionGlobal Periodicidad="01" Meses="MM" Año="yyyy"/>`, en el orden de atributos que el stylesheet del SAT lee (`cadenaoriginal_4_0.xslt:106`, `:117-129`) |
+| Qué receptores | Los dos RFC genéricos que ya tienen un solo dueño (`FiscalDocumentSnapshotWriter.GENERIC_RECEIVER_RFCS`: `XAXX010101000` y `XEXX010101000`), a través de `isGenericReceiverRfc`, el predicado público que el builder llama en vez de repetir un literal: un test de escaneo de fuentes falla si alguno aparece fuera de su dueño |
+| De dónde salen los valores | Del mismo instante que ya renderiza `Fecha` (`LocalDateTime.now(fiscalClock)` en `FiscalDocumentStamper.stampDraft`): `Meses` es el mes con dos dígitos y `Año` el año con cuatro. **No hay migración ni columna**: la reimpresión lee el artefacto guardado y no re-renderiza, así que el par queda congelado en los bytes sellados |
+| Por qué `01` (Diario) | El documento cubre una venta de un día; un período mayor declararía una cobertura que no tiene. El Anexo 20 sólo restringe `05` (Bimestral pide `RegimenFiscal="621"` y `Meses` 13–18), así que `01` con un mes suelto es válido y no agrega condición al régimen del emisor |
+| El documento no genérico | No escribe el nodo y sus bytes no cambian; verificado con una comparación diferencial contra la revisión base |
+| Lo que **no** cubre | La factura global mensual y su `source_type` agregado, la ventana de tickets no reclamados y cuántos se agrupan por período: siguen diferidos (`odd/tasks/sale-receiver-at-issue.md`, T6). Tampoco hay columna de período en `fiscal_document` ni se re-timbra un documento histórico |
 
 ## Pantalla de orden de compra (dos pasos)
 

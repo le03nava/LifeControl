@@ -221,6 +221,22 @@ final class FiscalDocumentSeed {
         return store;
     }
 
+    /**
+     * Makes the seeded store declare its own fiscal postal code ({@code V119}, ADR-0009), so a case can observe
+     * the document stating the store's place of issue instead of the company's.
+     *
+     * <p>It is an {@code UPDATE} and not a column of the insert because {@code NULL} is the state every store
+     * starts in and the one the fallback cases depend on: a fixture that always wrote a value could not state
+     * "this store declares none".</p>
+     *
+     * @param fiscalZipCode the five-digit postal code the store declares; {@code null} clears it again
+     * @return the id of the seeded store
+     */
+    UUID declareStoreFiscalZipCode(String fiscalZipCode) {
+        jdbc.update("UPDATE company_stores SET fiscal_zip_code = ? WHERE id = ?", fiscalZipCode, store);
+        return store;
+    }
+
     UUID product() {
         return product;
     }
