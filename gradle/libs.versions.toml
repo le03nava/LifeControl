@@ -24,7 +24,7 @@
 spring-boot = "4.2.0"
 spring-dependency-management = "1.1.7"
 spring-cloud = "2026.0.0"
-springdoc = "3.2.1"
+springdoc = "3.3.0"
 asciidoctor = "4.0.5"
 spotless = "8.12.0"
 spotbugs = "6.5.15"
